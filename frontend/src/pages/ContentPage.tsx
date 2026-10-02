@@ -57,7 +57,7 @@ export default function ContentPage() {
       <FilterPanel filters={filters} statuses={POST_STATUSES} searchPlaceholder="Search posts by content..." reportEndpoint="/reports/posts" />
 
       <Card padding={false} className="overflow-hidden">
-        <table className="w-full text-left text-sm">
+        <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-left text-sm">
           <thead className="border-b border-gray-100 bg-gray-50 text-xs uppercase text-gray-500">
             <tr>
               <th className="px-4 py-3">Idea</th>
@@ -123,7 +123,7 @@ export default function ContentPage() {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
         {data && <Pagination page={data.page} pageSize={data.page_size} total={data.total} onPageChange={setPage} />}
       </Card>
 

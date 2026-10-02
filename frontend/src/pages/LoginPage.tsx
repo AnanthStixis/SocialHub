@@ -96,7 +96,7 @@ export default function LoginPage() {
             <Wordmark className="text-[18px]" />
           </div>
           <div className="mx-auto w-full max-w-sm py-10">{form}</div>
-          <p className="text-xs text-gray-400">&copy; {new Date().getFullYear()} Feedwren</p>
+          <p className="text-xs text-gray-400">&copy; {new Date().getFullYear()} Feedwren · Powered by Stixis AI Solutions Pvt Ltd</p>
         </div>
         <LoginBento />
       </div>
@@ -110,7 +110,7 @@ export default function LoginPage() {
       <div className="w-full max-w-[26rem] rounded-[1.75rem] bg-gradient-to-br from-sky-300/70 via-white to-pink-300/70 p-px shadow-[0_30px_80px_-20px_rgba(15,23,42,0.28)]">
         <div className="rounded-[1.7rem] bg-white/80 p-8 backdrop-blur-2xl">
           {form}
-          <p className="mt-6 text-center text-xs text-gray-400">&copy; {new Date().getFullYear()} Feedwren</p>
+          <p className="mt-6 text-center text-xs text-gray-400">&copy; {new Date().getFullYear()} Feedwren · Powered by Stixis AI Solutions Pvt Ltd</p>
         </div>
       </div>
     </div>

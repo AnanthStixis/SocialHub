@@ -280,6 +280,9 @@ export default function AppLayout() {
           <div className="mx-auto w-full max-w-[1320px]">
             <Outlet />
           </div>
+          <footer className="mx-auto mt-10 w-full max-w-[1320px] border-t border-gray-200 pt-4 text-center text-xs text-gray-400">
+            © {new Date().getFullYear()} · Powered by Stixis AI Solutions Pvt Ltd
+          </footer>
         </main>
       </div>
       <MobileNav />

@@ -3,9 +3,10 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.exceptions import HTTPException as StarletteHTTPException
+from fastapi.exceptions import HTTPException as StarletteHTTPException, RequestValidationError
 from app.core.config import get_settings
 from app.core.security import EncryptionKeyError
 from app.api import auth, dashboard, posts, social_accounts, platform_apps, calendar, notifications, publishing, media, ai_settings, ai, team, email_template, reports, organization
@@ -43,6 +44,14 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         status_code=exc.status_code,
         content={"success": False, "error": {"code": "HTTP_ERROR", "message": str(exc.detail)}},
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    first = exc.errors()[0] if exc.errors() else {}
+    field = ".".join(str(p) for p in first.get("loc", []) if p != "body").replace("_", " ")
+    msg = f"{field.capitalize()}: {first.get('msg', 'invalid value')}" if field else first.get("msg", "Invalid request")
+    return JSONResponse(status_code=422, content={"success": False, "error": {"code": "VALIDATION_ERROR", "message": msg}, "detail": jsonable_encoder(exc.errors())})
 
 
 @app.exception_handler(EncryptionKeyError)

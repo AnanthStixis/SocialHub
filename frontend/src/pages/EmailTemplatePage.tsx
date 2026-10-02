@@ -108,7 +108,7 @@ export default function EmailTemplatePage() {
         }
       />
 
-      <div className="grid items-start gap-6 xl:grid-cols-2">
+      <div className="grid items-start gap-6 xl:grid-cols-2 [&>*]:min-w-0">
         <div className="space-y-5">
           <Card>
             <Card.Header>
