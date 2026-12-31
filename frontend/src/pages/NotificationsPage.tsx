@@ -2,14 +2,14 @@ import type { ReactElement } from "react";
 import PageHeader from "@/components/PageHeader";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, Sparkles, Calendar, CheckCircle2, XCircle } from "lucide-react";
+import { Bell, Calendar, CheckCircle2, XCircle, FileText } from "lucide-react";
 import { api } from "@/lib/api";
 import { AppNotification } from "@/lib/types";
 import { useState } from "react";
 import { Badge, Button, Card, LoadingSpinner, Modal } from "@/components/ui";
 
 const TYPE_STYLE: Record<string, { icon: ReactElement; tile: string }> = {
-  CONTENT_GENERATED: { icon: <Sparkles size={20} />, tile: "bg-ai-light text-ai ring-ai/15" },
+  CONTENT_GENERATED: { icon: <FileText size={20} />, tile: "bg-ai-light text-ai ring-ai/15" },
   SCHEDULED: { icon: <Calendar size={20} />, tile: "bg-blue-light text-blue ring-blue/15" },
   PUBLISHED: { icon: <CheckCircle2 size={20} />, tile: "bg-success-light text-success ring-success/15" },
   PUBLISH_FAILED: { icon: <XCircle size={20} />, tile: "bg-danger-light text-danger ring-danger/15" },

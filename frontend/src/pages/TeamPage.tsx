@@ -13,14 +13,15 @@ interface Member {
   last_name: string | null;
   full_name: string;
   email: string;
-  role: "ADMIN" | "PUBLISHER";
+  role: "ADMIN" | "PUBLISHER" | "CREATOR";
   status: "ACTIVE" | "PENDING" | "DISABLED";
   created_at: string;
 }
 
 const ROLES: { value: Member["role"]; label: string; description: string }[] = [
   { value: "ADMIN", label: "Admin", description: "Full access to organization settings, accounts and members" },
-  { value: "PUBLISHER", label: "Publisher", description: "Create, schedule and publish posts; no org settings or team management" },
+  { value: "PUBLISHER", label: "Publisher", description: "Works on posts that are Ready to Review; no settings or team management" },
+  { value: "CREATOR", label: "Creator", description: "Drafts and schedules their own posts; no settings or team management" },
 ];
 
 const STATUS_BADGE: Record<Member["status"], { variant: "success" | "warning" | "default"; label: string }> = {
@@ -62,7 +63,7 @@ interface FormState {
   email: string;
   role: Member["role"];
 }
-const EMPTY: FormState = { first_name: "", last_name: "", email: "", role: "PUBLISHER" };
+const EMPTY: FormState = { first_name: "", last_name: "", email: "", role: "CREATOR" };
 
 export default function TeamPage() {
   const queryClient = useQueryClient();
@@ -184,7 +185,7 @@ export default function TeamPage() {
                     </td>
                     <td className="px-4 py-3 text-gray-500">{m.email}</td>
                     <td className="px-4 py-3">
-                      <Badge variant={m.role === "ADMIN" ? "info" : "warning"}>{m.role === "ADMIN" ? "Admin" : "Publisher"}</Badge>
+                      <Badge variant={m.role === "ADMIN" ? "info" : "warning"}>{ROLES.find((r) => r.value === m.role)?.label ?? m.role}</Badge>
                     </td>
                     <td className="px-4 py-3">
                       <Badge variant={st.variant}>{st.label}</Badge>

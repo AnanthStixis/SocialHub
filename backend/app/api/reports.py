@@ -7,10 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from app.api.posts import apply_post_filters
 from app.api.publishing import apply_job_filters
-from app.core.deps import STAFF_ROLES, require_roles
+from app.core.access import visible_posts
+from app.core.deps import STAFF_ROLES, get_current_user, require_roles
 from app.db.session import get_db
 from app.models.enums import PlatformContentStatus
 from app.models.post import Post, PostPlatform
+from app.models.user import User
 from app.models.workflow import PublishingJob
 from app.services.exports import build_export
 from app.services.publishing import _resolve_account_credentials
@@ -26,6 +28,10 @@ def _fmt(dt: datetime | None) -> str:
     return dt.astimezone().strftime("%Y-%m-%d %H:%M") if dt else ""
 
 
+def _jobs_of(user: User):
+    return PublishingJob.post_id.in_(select(Post.id).where(visible_posts(user)))
+
+
 def _describe(date_from, date_to, **filters) -> str:
     parts = [f"{k}: {v}" for k, v in filters.items() if v]
     if date_from:
@@ -39,27 +45,30 @@ def _describe(date_from, date_to, **filters) -> str:
 def export_posts(
     format: Format = "csv",
     status_filter: str | None = Query(default=None, alias="status"),
+    created_by: str | None = None,
     platform: str | None = None,
     search: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = apply_post_filters(select(Post), status_filter, None, platform, search, date_from, date_to)
-    posts = db.scalars(query.options(selectinload(Post.platforms)).order_by(Post.created_at.desc()).limit(MAX_ROWS)).unique().all()
-    columns = ["Post", "Status", "Platforms", "Scheduled for", "Created", "Failed platforms"]
+    query = apply_post_filters(select(Post), status_filter, created_by, platform, search, date_from, date_to).where(visible_posts(current_user))
+    posts = db.scalars(query.options(selectinload(Post.platforms), selectinload(Post.creator)).order_by(Post.created_at.desc()).limit(MAX_ROWS)).unique().all()
+    columns = ["Post", "Status", "Platforms", "Scheduled for", "Created by", "Created", "Failed platforms"]
     rows = [
         [
             p.idea,
-            p.status.value.replace("_", " ").title(),
+            p.status.value.replace("PARTIALLY_PUBLISHED", "FAILED").replace("_", " ").title(),
             ", ".join(sorted({pp.platform.value.title() for pp in p.platforms})),
             _fmt(getattr(p, "scheduled_at", None)),
+            p.created_by_name,
             _fmt(p.created_at),
             ", ".join(sorted({pp.platform.value.title() for pp in p.platforms if pp.status.value == "FAILED"})),
         ]
         for p in posts
     ]
-    content, media, name = build_export(format, "Posts report", columns, rows, _describe(date_from, date_to, status=status_filter, platform=platform, search=search))
+    content, media, name = build_export(format, "Posts report", columns, rows, _describe(date_from, date_to, status=status_filter, created_by=posts[0].created_by_name if created_by and posts else None, platform=platform, search=search))
     return Response(content, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -72,8 +81,9 @@ def export_publishing(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = apply_job_filters(select(PublishingJob), None, status_filter, platform, search, date_from, date_to)
+    query = apply_job_filters(select(PublishingJob), None, status_filter, platform, search, date_from, date_to).where(_jobs_of(current_user))
     jobs = db.scalars(
         query.options(selectinload(PublishingJob.attempts), selectinload(PublishingJob.post), selectinload(PublishingJob.post_platform).selectinload(PostPlatform.social_account))
         .order_by(PublishingJob.updated_at.desc())
@@ -90,12 +100,12 @@ def export_publishing(
 
 
 @router.get("/summary")
-def summary(date_from: datetime | None = None, date_to: datetime | None = None, db: Session = Depends(get_db)):
+def summary(date_from: datetime | None = None, date_to: datetime | None = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Aggregates for the Analytics page over the chosen created-at range."""
-    posts = db.scalars(apply_post_filters(select(Post), None, None, None, None, date_from, date_to).options(selectinload(Post.platforms))).unique().all()
-    jobs = db.scalars(apply_job_filters(select(PublishingJob), None, None, None, None, date_from, date_to)).all()
+    posts = db.scalars(apply_post_filters(select(Post), None, None, None, None, date_from, date_to).where(visible_posts(current_user)).options(selectinload(Post.platforms))).unique().all()
+    jobs = db.scalars(apply_job_filters(select(PublishingJob), None, None, None, None, date_from, date_to).where(_jobs_of(current_user))).all()
 
-    by_status = Counter(p.status.value for p in posts)
+    by_status = Counter(p.status.value.replace("PARTIALLY_PUBLISHED", "FAILED") for p in posts)
     by_platform = Counter(pp.platform.value for p in posts for pp in p.platforms if pp.status.value == "PUBLISHED")
     job_status = Counter(j.status.value for j in jobs)
     daily = Counter(p.created_at.astimezone().strftime("%Y-%m-%d") for p in posts)
@@ -118,7 +128,7 @@ def summary(date_from: datetime | None = None, date_to: datetime | None = None, 
         "days": days,
         "total": per_day([p.created_at for p in posts]),
         "published": per_day([pp.published_at for p in posts for pp in p.platforms if pp.status.value == "PUBLISHED"]),
-        "failed": per_day([p.created_at for p in posts if p.status.value == "FAILED"]),
+        "failed": per_day([p.created_at for p in posts if p.status.value in ("FAILED", "PARTIALLY_PUBLISHED")]),
         "success_rate": [round(100 * o / (o + b)) if o + b else 0 for o, b in zip(ok_days, bad_days)],
     }
     job_by_platform = {}
@@ -147,9 +157,9 @@ def summary(date_from: datetime | None = None, date_to: datetime | None = None, 
 
 
 @router.post("/engagement/sync")
-def sync_engagement(date_from: datetime | None = None, date_to: datetime | None = None, db: Session = Depends(get_db)):
+def sync_engagement(date_from: datetime | None = None, date_to: datetime | None = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Pulls current like/comment counts from each platform for published posts in the range."""
-    posts = db.scalars(apply_post_filters(select(Post), None, None, None, None, date_from, date_to).options(selectinload(Post.platforms))).unique().all()
+    posts = db.scalars(apply_post_filters(select(Post), None, None, None, None, date_from, date_to).where(visible_posts(current_user)).options(selectinload(Post.platforms))).unique().all()
     synced = failed = 0
     for pp in (pp for p in posts for pp in p.platforms):
         if pp.status != PlatformContentStatus.PUBLISHED or not pp.external_post_id:
@@ -169,10 +179,10 @@ def sync_engagement(date_from: datetime | None = None, date_to: datetime | None 
 
 
 @router.get("/engagement")
-def engagement(date_from: datetime | None = None, date_to: datetime | None = None, db: Session = Depends(get_db)):
+def engagement(date_from: datetime | None = None, date_to: datetime | None = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Posts / likes / comments: consolidated totals (overall and per platform) plus one row per post."""
     posts = db.scalars(
-        apply_post_filters(select(Post), None, None, None, None, date_from, date_to)
+        apply_post_filters(select(Post), None, None, None, None, date_from, date_to).where(visible_posts(current_user))
         .options(selectinload(Post.platforms))
         .order_by(Post.created_at.desc())
     ).unique().all()

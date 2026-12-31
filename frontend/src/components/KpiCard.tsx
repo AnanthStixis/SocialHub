@@ -3,13 +3,15 @@ import { ArrowDownRight, ArrowRight, ArrowUpRight } from "lucide-react";
 import PlatformIcon from "@/components/PlatformIcon";
 import type { Platform } from "@/lib/types";
 
-export type KpiTone = "blue" | "emerald" | "red" | "slate";
+export type KpiTone = "blue" | "emerald" | "red" | "slate" | "violet" | "teal";
 
 const TONES: Record<KpiTone, { tile: string; stroke: string; glow: string; ring: string }> = {
   blue: { tile: "bg-blue-light text-blue", stroke: "#2563eb", glow: "hover:shadow-blue-100", ring: "hover:border-blue-200" },
   emerald: { tile: "bg-success-light text-success", stroke: "#059669", glow: "hover:shadow-emerald-100", ring: "hover:border-emerald-200" },
   red: { tile: "bg-danger-light text-danger", stroke: "#dc2626", glow: "hover:shadow-red-100", ring: "hover:border-red-200" },
   slate: { tile: "bg-warning-light text-warning", stroke: "#d97706", glow: "hover:shadow-amber-100", ring: "hover:border-amber-200" },
+  violet: { tile: "bg-violet-50 text-violet-600", stroke: "#7c3aed", glow: "hover:shadow-violet-100", ring: "hover:border-violet-200" },
+  teal: { tile: "bg-teal-50 text-teal-600", stroke: "#0d9488", glow: "hover:shadow-teal-100", ring: "hover:border-teal-200" },
 };
 
 /** Counts up from 0 whenever the target changes. */
@@ -73,6 +75,7 @@ export default function KpiCard({
   breakdown,
   badWhenUp = false,
   suffix = "",
+  onClick,
 }: {
   label: string;
   hint: string;
@@ -84,6 +87,7 @@ export default function KpiCard({
   badWhenUp?: boolean;
   suffix?: string;
   compact?: boolean;
+  onClick?: () => void; // makes the card a link to the matching page
 }) {
   const t = TONES[tone];
   const shown = useCountUp(value);
@@ -108,7 +112,10 @@ export default function KpiCard({
       onFocus={() => setHover(true)}
       onBlur={() => setHover(false)}
       tabIndex={0}
-      className={`group relative cursor-default rounded-2xl border border-gray-200 bg-surface p-5 shadow-[var(--shadow-card)] outline-none transition-all duration-200 hover:-translate-y-px hover:shadow-md focus-visible:-translate-y-px focus-visible:shadow-md ${t.glow} ${t.ring}`}
+      role={onClick ? "link" : undefined}
+      onClick={onClick}
+      onKeyDown={(e) => e.key === "Enter" && onClick?.()}
+      className={`group relative ${onClick ? "cursor-pointer" : "cursor-default"} rounded-2xl border border-gray-200 bg-surface p-5 shadow-[var(--shadow-card)] outline-none transition-all duration-200 hover:-translate-y-px hover:shadow-md focus-visible:-translate-y-px focus-visible:shadow-md ${t.glow} ${t.ring}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">

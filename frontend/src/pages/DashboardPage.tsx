@@ -1,32 +1,46 @@
 import { Link, useNavigate } from "react-router-dom";
 import PageHeader from "@/components/PageHeader";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowRight, Calendar, CheckCircle2, Clock, Globe, Heart, MessageCircle, PenSquare } from "lucide-react";
+import { AlertTriangle, ArrowRight, Bell, Calendar, CheckCircle2, Clock, Eye, FilePen, Globe, Heart, MessageCircle, PenSquare, Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
+import { canPublish, isAdmin, useAuthStore } from "@/store/auth";
+import LiveActivity from "@/components/LiveActivity";
 import { CalendarEntry, Platform, SocialAccount } from "@/lib/types";
 import { PLATFORM_META } from "@/lib/platforms";
 import PlatformIcon from "@/components/PlatformIcon";
 import KpiCard from "@/components/KpiCard";
 import { Button, Card } from "@/components/ui";
 
+type CardKey = "scheduled" | "published" | "failed" | "connected" | "new" | "drafts" | "ready_review" | "ready_publish";
+
 interface DashboardStats {
   total_posts: number;
   drafts: number;
+  new: number;
+  ready_review: number;
+  ready_publish: number;
   scheduled: number;
   published: number;
   failed: number;
   published_today: number;
   failed_today: number;
   connected_accounts: number;
-  trends: { days: string[]; scheduled: number[]; published: number[]; failed: number[]; connected: number[] };
-  breakdown: { scheduled: Record<string, number>; published: Record<string, number>; failed: Record<string, number>; connected: Record<string, number> };
+  trends: { days: string[] } & Record<CardKey, number[]>;
+  breakdown: Record<CardKey, Record<string, number>>;
 }
 
 interface EngagementItem {
   platform: Platform;
   likes: number;
   comments: number;
+}
+
+interface Alert {
+  id: string;
+  title: string;
+  body: string | null;
+  entity_id: string | null;
+  is_read: boolean;
 }
 
 const PLATFORMS = Object.keys(PLATFORM_META) as Platform[];
@@ -53,6 +67,7 @@ export default function DashboardPage() {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
   const firstName = user?.full_name?.split(" ")[0] ?? "";
+  const admin = isAdmin(user); // only Admins can open account settings
 
   const { data, isLoading } = useQuery({
     queryKey: ["dashboard"],
@@ -65,8 +80,14 @@ export default function DashboardPage() {
       const start = new Date().toISOString();
       const end = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
       const { data } = await api.get<CalendarEntry[]>("/calendar", { params: { start, end } });
-      return data.filter((e) => e.status === "SCHEDULED").slice(0, 5);
+      return data.filter((e) => e.scheduled_at && !["PUBLISHED", "PARTIALLY_PUBLISHED", "FAILED"].includes(e.status)).slice(0, 5);
     },
+  });
+
+  const { data: alerts = [] } = useQuery({
+    queryKey: ["notifications", "dashboard-alerts"],
+    queryFn: async () => (await api.get<Alert[]>("/notifications")).data.filter((n) => !n.is_read).slice(0, 5),
+    refetchInterval: 30000,
   });
 
   const { data: accounts } = useQuery({
@@ -83,11 +104,19 @@ export default function DashboardPage() {
   });
 
   const cards = [
-    { key: "scheduled", label: "Scheduled posts", hint: "In the publishing queue", value: data?.scheduled, icon: Clock, tone: "blue" as const },
-    { key: "published", label: "Published today", hint: "Across all platforms", value: data?.published_today, icon: CheckCircle2, tone: "emerald" as const },
-    { key: "failed", label: "Failed today", hint: "Needs attention", value: data?.failed_today, icon: AlertTriangle, tone: "red" as const, badWhenUp: true },
-    { key: "connected", label: "Connected accounts", hint: "Pages and profiles", value: data?.connected_accounts, icon: Globe, tone: "slate" as const },
+    { key: "scheduled", label: "Scheduled posts", hint: "In the publishing queue", value: data?.scheduled, icon: Clock, tone: "blue" as const, to: "/posts?status=SCHEDULED&range=all" },
+    { key: "published", label: "Published today", hint: "Across all platforms", value: data?.published_today, icon: CheckCircle2, tone: "emerald" as const, to: "/publishing?status=SUCCESS&range=today" },
+    { key: "failed", label: "Failed today", hint: "Needs attention", value: data?.failed_today, icon: AlertTriangle, tone: "red" as const, badWhenUp: true, to: "/posts?status=FAILED&range=all" },
+    { key: "connected", label: "Connected accounts", hint: "Pages and profiles", value: data?.connected_accounts, icon: Globe, tone: "slate" as const, to: admin ? "/settings/social-accounts" : undefined },
   ] as const;
+
+  const statusCards = [
+    { key: "new", label: "New", hint: "Scheduled, not yet reviewed", value: data?.new, icon: Sparkles, tone: "slate" as const, status: "NEW" },
+    { key: "drafts", label: "Draft", hint: "Still being written", value: data?.drafts, icon: FilePen, tone: "blue" as const, status: "DRAFT" },
+    { key: "ready_review", label: "Ready to Review", hint: "Waiting for review", value: data?.ready_review, icon: Eye, tone: "violet" as const, status: "READY_TO_REVIEW" },
+    { key: "ready_publish", label: "Ready to Publish", hint: "Approved", value: data?.ready_publish, icon: Send, tone: "teal" as const, status: "READY_TO_PUBLISH" },
+  ] as const;
+  const staff = canPublish(user);
 
   const items = engagement ?? [];
   const likes = items.reduce((a, i) => a + i.likes, 0);
@@ -126,6 +155,24 @@ export default function DashboardPage() {
         }
       />
 
+      {admin && (
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+          {statusCards.map((c) => (
+            <KpiCard
+              key={c.key}
+              label={c.label}
+              hint={c.hint}
+              value={c.value ?? 0}
+              icon={c.icon}
+              tone={c.tone}
+              onClick={() => navigate(`/posts?status=${c.status}&range=all`)}
+              series={data?.trends?.[c.key] ?? new Array(14).fill(0)}
+              breakdown={data?.breakdown?.[c.key] ?? {}}
+            />
+          ))}
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         {cards.map((c) => (
           <KpiCard
@@ -134,6 +181,7 @@ export default function DashboardPage() {
             hint={c.hint}
             value={isLoading ? 0 : c.value ?? 0}
             icon={c.icon}
+            onClick={c.to ? () => navigate(c.to!) : undefined}
             tone={c.tone}
             badWhenUp={"badWhenUp" in c ? c.badWhenUp : false}
             series={data?.trends?.[c.key] ?? new Array(14).fill(0)}
@@ -141,6 +189,27 @@ export default function DashboardPage() {
           />
         ))}
       </div>
+
+      {staff && <LiveActivity />}
+
+      {alerts.length > 0 && (
+        <Card>
+          <SectionTitle title="Alerts" action={{ to: "/notifications", label: "All notifications" }} />
+          <ul className="divide-y divide-gray-100">
+            {alerts.map((a) => (
+              <li key={a.id}>
+                <Link to={a.entity_id ? `/compose/${a.entity_id}` : "/notifications"} className="-mx-2 flex items-start gap-3 rounded-xl px-2 py-3 hover:bg-gray-50">
+                  <Bell size={16} className="mt-0.5 shrink-0 text-primary" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-gray-900">{a.title}</span>
+                    <span className="block text-xs text-gray-500">{a.body}</span>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Card className="xl:col-span-2">
@@ -191,7 +260,7 @@ export default function DashboardPage() {
         </Card>
 
         <Card>
-          <SectionTitle title="Connected accounts" action={{ to: "/settings/social-accounts", label: "Manage" }} />
+          <SectionTitle title="Connected accounts" action={admin ? { to: "/settings/social-accounts", label: "Manage" } : undefined} />
           {grouped.length > 0 ? (
             <ul className="space-y-3">
               {grouped.map(([platform, group]) => {
@@ -215,9 +284,11 @@ export default function DashboardPage() {
           ) : (
             <div className="py-6 text-center">
               <p className="text-sm text-gray-500">No accounts connected yet.</p>
-              <Link to="/settings/social-accounts" className="mt-2 inline-block text-sm font-medium text-primary hover:underline">
-                Connect an account
-              </Link>
+              {admin && (
+                <Link to="/settings/social-accounts" className="mt-2 inline-block text-sm font-medium text-primary hover:underline">
+                  Connect an account
+                </Link>
+              )}
             </div>
           )}
         </Card>

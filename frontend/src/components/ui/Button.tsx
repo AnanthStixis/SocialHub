@@ -7,6 +7,7 @@ const variants = {
   ai: "bg-ai-gradient bg-ai-gradient-hover text-white shadow-[0_4px_12px_rgba(124,58,237,0.22)] hover:-translate-y-px hover:shadow-[0_6px_16px_rgba(124,58,237,0.3)] focus-visible:ring-ai",
   secondary: "bg-primary-50 text-primary-600 hover:bg-primary-100 active:bg-primary-200 focus-visible:ring-gray-400",
   outline: "border border-gray-200 bg-white shadow-[var(--shadow-card)] text-gray-700 hover:border-gray-300 hover:bg-gray-50 active:bg-gray-100 focus-visible:ring-primary-500",
+  publish: "bg-indigo-600 text-white shadow-[0_4px_12px_rgba(79,70,229,0.22)] hover:bg-indigo-700 focus-visible:ring-indigo-500",
   danger: "bg-danger text-white hover:bg-red-700 active:bg-red-800 focus-visible:ring-red-500",
   ghost: "bg-transparent text-gray-600 hover:bg-gray-100 active:bg-gray-200 focus-visible:ring-gray-400",
 };

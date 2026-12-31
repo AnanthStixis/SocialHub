@@ -8,12 +8,13 @@ import SettingsNav from "@/components/SettingsNav";
 import { useOrganization } from "@/lib/organization";
 import { SocialAccount } from "@/lib/types";
 import toast from "@/lib/toast";
-import { Button } from "@/components/ui";
+import { Button, Modal } from "@/components/ui";
+import { apiErrorMessage } from "@/lib/platforms";
 
 const STATUS_BADGE: Record<SocialAccount["status"], { label: string; dot: string; cls: string }> = {
   CONNECTED: { label: "Active", dot: "bg-emerald-500", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" },
   ERROR: { label: "Error", dot: "bg-red-500", cls: "border-red-200 bg-red-50 text-red-700" },
-  DISCONNECTED: { label: "Disconnected", dot: "bg-gray-400", cls: "border-gray-200 bg-gray-50 text-gray-600" },
+  DISCONNECTED: { label: "Not selected", dot: "bg-gray-400", cls: "border-gray-200 bg-gray-50 text-gray-600" },
 };
 
 function StatusPill({ status }: { status: SocialAccount["status"] }) {
@@ -59,13 +60,15 @@ function AccountRow({
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold text-gray-900">{account.account_name}</p>
           <p className="truncate text-xs text-gray-500">{account.external_account_id}</p>
-          <p className="text-xs text-gray-400">Connected {new Date(account.created_at).toLocaleDateString()}</p>
+          <p className="text-xs text-gray-400">Added {new Date(account.created_at).toLocaleDateString()}</p>
         </div>
         <StatusPill status={account.status} />
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={onTest} className={`${pillBtn} border-gray-200 text-gray-600 hover:bg-gray-50`}>
-            <Activity size={15} /> Test
-          </button>
+          {account.status !== "DISCONNECTED" && (
+            <button type="button" onClick={onTest} className={`${pillBtn} border-gray-200 text-gray-600 hover:bg-gray-50`}>
+              <Activity size={15} /> Test
+            </button>
+          )}
           <button type="button" onClick={onReconnect} className={`${pillBtn} border-gray-300 text-gray-800 hover:bg-gray-50`}>
             <RefreshCw size={15} /> Reconnect
           </button>
@@ -118,6 +121,77 @@ function ConnectionCard({
   );
 }
 
+/** Checkbox list of the Facebook Pages and Instagram accounts that posts can go to. */
+function ChooseAccounts({ accounts, onClose }: { accounts: SocialAccount[]; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [picked, setPicked] = useState(() => new Set(accounts.filter((a) => a.status !== "DISCONNECTED").map((a) => a.id)));
+  const [saving, setSaving] = useState(false);
+  const toggle = (id: string) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  async function save() {
+    setSaving(true);
+    try {
+      for (const platform of new Set(accounts.map((a) => a.platform))) {
+        const ids = accounts.filter((a) => a.platform === platform && picked.has(a.id)).map((a) => a.id);
+        await api.put("/social-accounts/selection", { platform, account_ids: ids });
+      }
+      toast.success("Your selection has been saved.");
+      onClose();
+    } catch (err) {
+      toast.error(apiErrorMessage(err, "We couldn't save your selection. Please try again."));
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ["social-accounts"] });
+      setSaving(false);
+    }
+  }
+
+  const groups = [
+    { platform: "FACEBOOK", title: "Facebook Pages" },
+    { platform: "INSTAGRAM", title: "Instagram accounts" },
+  ];
+
+  return (
+    <Modal isOpen onClose={onClose} title="Choose where to post">
+      <p className="text-sm text-gray-500">Posts go to every account you tick.</p>
+      <div className="mt-4 max-h-[50vh] space-y-4 overflow-y-auto">
+        {groups.map(({ platform, title }) => {
+          const list = accounts.filter((a) => a.platform === platform);
+          if (!list.length) return null;
+          return (
+            <fieldset key={platform}>
+              <legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">{title}</legend>
+              <div className="space-y-2">
+                {list.map((a) => (
+                  <label key={a.id} className="flex cursor-pointer items-center gap-3 rounded-xl border border-gray-200 px-4 py-3 hover:bg-gray-50">
+                    <input type="checkbox" checked={picked.has(a.id)} onChange={() => toggle(a.id)} className="h-4 w-4 accent-primary-600" />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-semibold text-gray-900">{a.account_name}</span>
+                      <span className="block truncate text-xs text-gray-400">{a.external_account_id}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          );
+        })}
+      </div>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button onClick={save} loading={saving} disabled={saving}>
+          Save selection
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
 export default function SettingsSocialAccountsPage() {
   const queryClient = useQueryClient();
   const org = useOrganization().name;
@@ -132,9 +206,10 @@ export default function SettingsSocialAccountsPage() {
 
   useEffect(() => {
     const connected = searchParams.get("connected");
+    if (searchParams.get("choose")) setChoosing(true);
     const error = searchParams.get("error");
     if (connected) {
-      setBanner({ type: "success", message: `${connected} connected successfully.` });
+      setBanner({ type: "success", message: searchParams.get("choose") ? "Signed in to Meta. Choose where to post." : `${connected} connected successfully.` });
       queryClient.invalidateQueries({ queryKey: ["social-accounts"] });
       setSearchParams({}, { replace: true });
     } else if (error) {
@@ -203,10 +278,13 @@ export default function SettingsSocialAccountsPage() {
     testMutation.mutate(a.id);
   };
 
+  const [choosing, setChoosing] = useState(false);
   const facebookAccounts = accounts?.filter((a) => a.platform === "FACEBOOK") ?? [];
   const instagramAccounts = accounts?.filter((a) => a.platform === "INSTAGRAM") ?? [];
   const linkedinAccount = accounts?.find((a) => a.platform === "LINKEDIN");
   const metaConnected = facebookAccounts.length > 0 || instagramAccounts.length > 0;
+
+  const selectedMeta = [...facebookAccounts, ...instagramAccounts].filter((a) => a.status !== "DISCONNECTED").length;
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -222,6 +300,7 @@ export default function SettingsSocialAccountsPage() {
           </div>
         </div>
       )}
+      {choosing && metaConnected && <ChooseAccounts accounts={[...facebookAccounts, ...instagramAccounts]} onClose={() => setChoosing(false)} />}
       <PageHeader title="Social Accounts" />
       <SettingsNav />
 
@@ -240,14 +319,26 @@ export default function SettingsSocialAccountsPage() {
           icon={<Facebook size={22} className="text-blue-600" />}
           title="Meta connection"
           org={org}
-          provider="a Facebook account"
-          connected={metaConnected}
+          provider="Meta and Instagram"
+          connected={selectedMeta > 0}
           action={
+            metaConnected ? null : (
             <Button onClick={() => connectMetaMutation.mutate()} loading={connectMetaMutation.isPending}>
-              <Link2 size={16} /> {connectMetaMutation.isPending ? "Connecting..." : "Connect Facebook account"}
+              <Link2 size={16} /> {connectMetaMutation.isPending ? "Connecting..." : "Connect Meta & Instagram account"}
             </Button>
+            )
           }
         >
+          {metaConnected && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-gray-50 px-4 py-3">
+              <p className="text-sm text-gray-600">
+                Posting to <b className="text-gray-900">{selectedMeta}</b> of {facebookAccounts.length + instagramAccounts.length} accounts
+              </p>
+              <Button size="sm" onClick={() => setChoosing(true)}>
+                Choose pages
+              </Button>
+            </div>
+          )}
           {facebookAccounts.length > 0 && (
             <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-gray-400">
               <Facebook size={13} className="text-blue-600" /> Facebook Pages

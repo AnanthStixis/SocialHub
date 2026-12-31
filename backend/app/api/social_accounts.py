@@ -10,7 +10,7 @@ from app.core.security import encrypt_secret, decrypt_secret
 from app.models.social import SocialAccount, SocialAccountToken
 from app.models.user import User
 from app.models.enums import Platform, RoleName, SocialAccountStatus, TokenStatus, AuditAction
-from app.schemas.social_account import SocialAccountOut, ConnectRequest, AuthorizeUrlOut, TestConnectionOut
+from app.schemas.social_account import SocialAccountOut, ConnectRequest, AuthorizeUrlOut, TestConnectionOut, AccountSelection
 from app.services.social import get_social_provider, MissingCredentialsError
 from app.services.social.meta import meta_authorize_url, meta_connect
 from app.services.platform_credentials import get_credentials
@@ -76,12 +76,43 @@ def meta_oauth_callback(code: str | None = None, error: str | None = None, db: S
     except Exception as exc:  # noqa: BLE001
         return RedirectResponse(f"{settings_url}?error={str(exc)[:200]}")
 
+    # A lone account is connected straight away. With several, new ones start unticked
+    # and the Settings page asks which to post to.
+    choose = False
     for platform, connect_results in results.items():
         for result in connect_results:
             _upsert_account(
-                db, platform, result.external_account_id, result.account_name, result.access_token, result.refresh_token, result.expires_at, connected_by=None
+                db, platform, result.external_account_id, result.account_name, result.access_token, result.refresh_token, result.expires_at, connected_by=None,
+                select_new=len(connect_results) == 1,
             )
-    return RedirectResponse(f"{settings_url}?connected=META")
+        choose = choose or len(connect_results) > 1
+    return RedirectResponse(f"{settings_url}?connected=META{'&choose=1' if choose else ''}")
+
+
+@router.put(
+    "/selection",
+    response_model=list[SocialAccountOut],
+    dependencies=[Depends(require_roles(RoleName.ADMIN.value))],
+)
+def select_accounts(payload: AccountSelection, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Choose which of a platform's fetched accounts posts go to. Unticked ones
+    keep their token, so they can be ticked again without signing in."""
+    platform = _validate_platform(payload.platform)
+    accounts = db.scalars(
+        select(SocialAccount).where(SocialAccount.platform == platform, SocialAccount.deleted_at.is_(None))
+    ).all()
+    changed = []
+    for account in accounts:
+        wanted = account.id in payload.account_ids
+        if wanted == (account.status != SocialAccountStatus.DISCONNECTED):
+            continue
+        account.status = SocialAccountStatus.CONNECTED if wanted else SocialAccountStatus.DISCONNECTED
+        changed.append((account, wanted))
+    db.commit()
+    for account, wanted in changed:
+        action = AuditAction.SOCIAL_ACCOUNT_CONNECTED if wanted else AuditAction.SOCIAL_ACCOUNT_DISCONNECTED
+        record_audit(db, current_user.id, action, "SocialAccount", account.id, metadata={"platform": platform})
+    return accounts
 
 
 @router.get("/{platform}/authorize-url", response_model=AuthorizeUrlOut)
@@ -127,6 +158,7 @@ def _upsert_account(
     refresh_token: str | None,
     expires_at,
     connected_by: str | None,
+    select_new: bool = True,
 ) -> SocialAccount:
     account = db.scalar(
         select(SocialAccount).where(
@@ -137,12 +169,14 @@ def _upsert_account(
     )
     if not account:
         account = SocialAccount(platform=platform, account_name=account_name, external_account_id=external_account_id)
+        account.status = SocialAccountStatus.CONNECTED if select_new else SocialAccountStatus.DISCONNECTED
         db.add(account)
         db.flush()
+    elif account.status != SocialAccountStatus.DISCONNECTED:  # an unticked account stays unticked
+        account.status = SocialAccountStatus.CONNECTED
 
     account.account_name = account_name
     account.external_account_id = external_account_id
-    account.status = SocialAccountStatus.CONNECTED
     account.last_sync_at = datetime.now(timezone.utc)
     account.connected_by = connected_by
 
@@ -252,6 +286,8 @@ def _get_account_or_404(db: Session, account_id: str) -> SocialAccount:
 )
 def test_connection(account_id: str, db: Session = Depends(get_db)):
     account = _get_account_or_404(db, account_id)
+    if account.status == SocialAccountStatus.DISCONNECTED:
+        return TestConnectionOut(platform=account.platform.value, connected=False, message="This account isn't selected for posting")
     if not account.token:
         return TestConnectionOut(platform=account.platform.value, connected=False, message="No token stored for this account")
 

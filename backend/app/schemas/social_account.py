@@ -26,6 +26,11 @@ class AuthorizeUrlOut(BaseModel):
     credentials_configured: bool = True
 
 
+class AccountSelection(BaseModel):
+    platform: str
+    account_ids: list[str]
+
+
 class TestConnectionOut(BaseModel):
     platform: str
     connected: bool

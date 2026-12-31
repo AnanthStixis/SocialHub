@@ -1,6 +1,11 @@
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.media import MediaAssetOut
+
+
+# Statuses a user can pick by hand; all others are set by scheduling and publishing.
+EditableStatus = Literal["DRAFT", "NEW", "READY_TO_REVIEW", "READY_TO_PUBLISH"]
 
 
 class PostPlatformOut(BaseModel):
@@ -29,7 +34,9 @@ class PostOut(BaseModel):
     keywords: str | None
     language: str
     cta: str | None
+    story_board: str | None = None
     created_by: str
+    created_by_name: str = ""
     created_at: datetime
     updated_at: datetime
     platforms: list[PostPlatformOut]
@@ -42,6 +49,7 @@ class PostOut(BaseModel):
 
 class PostCreate(BaseModel):
     idea: str = Field(default="New post")
+    status: EditableStatus = "DRAFT"
     creation_mode: str = Field(default="MANUAL", pattern="^(MANUAL|AI)$")
     platforms: list[str] = Field(min_length=1)
     target_audience: str | None = None
@@ -51,12 +59,15 @@ class PostCreate(BaseModel):
     keywords: str | None = None
     language: str = "English"
     cta: str | None = None
+    story_board: str | None = Field(default=None, max_length=5000)
+    for_schedule: bool = False  # scheduled straight after, which sends its own alert
     # Manual mode: optional initial per-platform content
     manual_content: dict[str, str] | None = None
 
 
 class PostUpdate(BaseModel):
     idea: str | None = None
+    status: EditableStatus | None = None
     target_audience: str | None = None
     objective: str | None = None
     brand_voice: str | None = None
@@ -64,6 +75,7 @@ class PostUpdate(BaseModel):
     keywords: str | None = None
     language: str | None = None
     cta: str | None = None
+    story_board: str | None = Field(default=None, max_length=5000)
 
 
 class PlatformContentUpdate(BaseModel):

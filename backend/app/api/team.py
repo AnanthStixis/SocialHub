@@ -23,7 +23,8 @@ settings = get_settings()
 
 ROLE_INFO = {
     "ADMIN": {"label": "Admin", "description": "Full access to organization settings, accounts and members"},
-    "PUBLISHER": {"label": "Publisher", "description": "Create, schedule and publish posts; no org settings or team management"},
+    "PUBLISHER": {"label": "Publisher", "description": "Works on posts that are Ready to Review; no settings or team management"},
+    "CREATOR": {"label": "Creator", "description": "Drafts and schedules their own posts; no settings or team management"},
 }
 
 
@@ -65,7 +66,7 @@ class InviteResult(BaseModel):
 
 
 def _member_out(u: User) -> MemberOut:
-    role = u.role_names[0] if u.role_names else "PUBLISHER"
+    role = u.role_names[0] if u.role_names else "CREATOR"
     return MemberOut(
         id=u.id, first_name=u.first_name, last_name=u.last_name, full_name=u.full_name, email=u.email,
         role=role, status=u.status, created_at=u.created_at, invite_accepted_at=u.invite_accepted_at,
@@ -192,6 +193,7 @@ def resend_invite(member_id: str, request: Request, db: Session = Depends(get_db
 @router.put("/members/{member_id}", response_model=MemberOut)
 def update_member(member_id: str, payload: MemberUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     user = _get_member(db, member_id)
+    old_role = user.role_names[0] if user.role_names else None
     if payload.role.value not in user.role_names:
         if user.id == current_user.id:
             raise _err("SELF_ROLE_CHANGE", "You can't change your own role")
@@ -200,7 +202,10 @@ def update_member(member_id: str, payload: MemberUpdate, db: Session = Depends(g
     user.first_name, user.last_name = payload.first_name.strip(), payload.last_name.strip()
     user.full_name = f"{user.first_name} {user.last_name}"
     db.commit()
-    record_audit(db, current_user.id, AuditAction.USER_UPDATED, "User", user.id)
+    record_audit(
+        db, current_user.id, AuditAction.USER_UPDATED, "User", user.id,
+        metadata={"role_from": old_role, "role_to": payload.role.value} if old_role != payload.role.value else None,
+    )
     db.commit()
     db.refresh(user)
     return _member_out(user)
@@ -214,15 +219,17 @@ def disable_member(member_id: str, db: Session = Depends(get_db), current_user: 
     _guard_last_admin(db, user)
     user.is_active = False
     db.commit()
+    record_audit(db, current_user.id, AuditAction.USER_UPDATED, "User", user.id, metadata={"event": "disabled"})
     db.refresh(user)
     return _member_out(user)
 
 
 @router.post("/members/{member_id}/enable", response_model=MemberOut)
-def enable_member(member_id: str, db: Session = Depends(get_db)):
+def enable_member(member_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     user = _get_member(db, member_id)
     user.is_active = True
     db.commit()
+    record_audit(db, current_user.id, AuditAction.USER_UPDATED, "User", user.id, metadata={"event": "enabled"})
     db.refresh(user)
     return _member_out(user)
 

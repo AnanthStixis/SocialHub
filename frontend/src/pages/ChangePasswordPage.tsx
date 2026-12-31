@@ -5,7 +5,7 @@ import { KeyRound } from "lucide-react";
 import { api } from "@/lib/api";
 import toast from "@/lib/toast";
 import { useAuthStore } from "@/store/auth";
-import { Button, Card, Input } from "@/components/ui";
+import { Button, Card, PasswordInput } from "@/components/ui";
 
 // Shown right after the first sign-in with the temporary password; nothing else is reachable until it is changed.
 export default function ChangePasswordPage() {
@@ -54,9 +54,9 @@ export default function ChangePasswordPage() {
             </p>
           </div>
           {error && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</div>}
-          <Input label="Temporary password" type="password" value={current} onChange={(e) => setCurrent(e.target.value)} required autoComplete="current-password" />
-          <Input label="New password" type="password" value={next} onChange={(e) => setNext(e.target.value)} required autoComplete="new-password" helperText="At least 8 characters." />
-          <Input label="Confirm new password" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required autoComplete="new-password" />
+          <PasswordInput label="Temporary password" value={current} onChange={(e) => setCurrent(e.target.value)} required autoComplete="current-password" />
+          <PasswordInput label="New password" value={next} onChange={(e) => setNext(e.target.value)} required autoComplete="new-password" helperText="At least 8 characters." />
+          <PasswordInput label="Confirm new password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required autoComplete="new-password" />
           <Button type="submit" loading={loading} className="w-full">
             Update password
           </Button>

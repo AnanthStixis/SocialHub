@@ -62,13 +62,16 @@ def meta_connect(client_id: str, client_secret: str, auth_code: str, redirect_ur
     long_lived_resp.raise_for_status()
     long_lived_token = long_lived_resp.json()["access_token"]
 
-    pages_resp = httpx.get(
-        f"{GRAPH_BASE}/me/accounts",
-        params={"fields": "id,name,access_token,instagram_business_account", "access_token": long_lived_token},
-        timeout=30.0,
-    )
-    pages_resp.raise_for_status()
-    pages = pages_resp.json().get("data", [])
+    # Graph returns the Pages in batches; follow "next" so none are left out.
+    pages: list[dict] = []
+    url: str | None = f"{GRAPH_BASE}/me/accounts"
+    params: dict | None = {"fields": "id,name,access_token,instagram_business_account", "limit": 100, "access_token": long_lived_token}
+    while url:
+        pages_resp = httpx.get(url, params=params, timeout=30.0)
+        pages_resp.raise_for_status()
+        body = pages_resp.json()
+        pages.extend(body.get("data", []))
+        url, params = body.get("paging", {}).get("next"), None  # "next" carries its own query
     if not pages:
         raise ValueError("No Facebook Pages available for this account")
 

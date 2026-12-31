@@ -1,4 +1,6 @@
-import { ALL_PLATFORMS, Platform } from "@/lib/types";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+import { ALL_PLATFORMS, Platform, SocialAccount } from "@/lib/types";
 import { PLATFORM_META } from "@/lib/platforms";
 import { PLATFORM_ICONS } from "@/components/PlatformIcon";
 
@@ -16,9 +18,19 @@ export default function PlatformSelector({
 }) {
   const toggle = (p: Platform) => onChange(selected.includes(p) ? selected.filter((x) => x !== p) : [...selected, p]);
 
+  const { data: accounts, isLoading } = useQuery({
+    queryKey: ["social-accounts"],
+    queryFn: async () => (await api.get<SocialAccount[]>("/social-accounts")).data,
+  });
+  // Only platforms that can actually be posted to. One already chosen on an older post stays, so it can be removed.
+  const shown = ALL_PLATFORMS.filter((p) => selected.includes(p) || accounts?.some((a) => a.platform === p && a.status === "CONNECTED"));
+
+  if (isLoading) return <p className="text-xs text-gray-400">Loading connected accounts...</p>;
+  if (shown.length === 0) return <p className="text-sm text-gray-500">No accounts are connected yet. An Admin can connect them in Settings.</p>;
+
   return (
     <div className={`flex flex-wrap ${compact ? "gap-1.5" : "gap-2"}`}>
-      {ALL_PLATFORMS.map((p) => {
+      {shown.map((p) => {
         const isSelected = selected.includes(p);
         const { name, color } = PLATFORM_META[p];
         const Icon = PLATFORM_ICONS[p];

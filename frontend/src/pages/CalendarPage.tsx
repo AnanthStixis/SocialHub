@@ -36,7 +36,7 @@ export default function CalendarPage() {
   const { data: upcoming = [] } = useQuery({
     queryKey: ["calendar", "upcoming"],
     queryFn: async () =>
-      (await fetchCalendar(new Date(), addDays(new Date(), 90))).filter((e) => e.status === "SCHEDULED" && e.scheduled_at),
+      (await fetchCalendar(new Date(), addDays(new Date(), 90))).filter((e) => e.scheduled_at && !["PUBLISHED", "PARTIALLY_PUBLISHED", "FAILED"].includes(e.status)),
   });
 
   const dayEntries = useMemo(

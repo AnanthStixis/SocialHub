@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
-from app.core.deps import get_current_user, require_roles, STAFF_ROLES
+from app.core.deps import get_current_user, require_roles, PUBLISHING_ROLES
+from app.core.access import can_access, visible_posts
 from app.models.workflow import PublishingJob
-from app.models.enums import RoleName
+from app.models.enums import AuditAction, PublishingJobStatus, RoleName
+from app.services.audit import record_audit
 from app.schemas.publishing import PublishingJobOut
 from app.schemas.pagination import Page
 from app.services.publishing import publish_post_platform
@@ -43,9 +45,11 @@ def list_publishing_jobs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=15, ge=1, le=100),
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    current_user=Depends(get_current_user),
 ):
     query = apply_job_filters(select(PublishingJob), post_id, status_filter, platform, search, date_from, date_to)
+
+    query = query.where(PublishingJob.post_id.in_(select(Post.id).where(visible_posts(current_user))))
 
     total = db.scalar(select(func.count()).select_from(query.subquery()))
 
@@ -66,11 +70,11 @@ def list_publishing_jobs(
 @router.post(
     "/jobs/{job_id}/retry",
     response_model=PublishingJobOut,
-    dependencies=[Depends(require_roles(*STAFF_ROLES))],
+    dependencies=[Depends(require_roles(*PUBLISHING_ROLES))],
 )
-def retry_publishing_job(job_id: str, db: Session = Depends(get_db)):
+def retry_publishing_job(job_id: str, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     job = db.get(PublishingJob, job_id)
-    if not job:
+    if not job or not can_access(current_user, job.post):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"success": False, "error": {"code": "JOB_NOT_FOUND", "message": "Publishing job not found"}},
@@ -84,4 +88,9 @@ def retry_publishing_job(job_id: str, db: Session = Depends(get_db)):
     publish_post_platform(db, post_platform)
     db.commit()
     db.refresh(job)
+    ok = job.status == PublishingJobStatus.SUCCESS
+    record_audit(
+        db, current_user.id, AuditAction.PUBLISH_SUCCESS if ok else AuditAction.PUBLISH_FAILED, "Post", job.post_id,
+        metadata={"event": "retry", "platform": job.platform.value},
+    )
     return job

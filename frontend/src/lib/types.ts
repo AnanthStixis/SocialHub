@@ -29,6 +29,9 @@ export interface MediaAsset {
   created_at: string;
 }
 
+// A post that reached only some platforms is shown to users as Failed.
+export const statusText = (status: string) => (status === "PARTIALLY_PUBLISHED" ? "FAILED" : status).replace(/_/g, " ");
+
 export interface Post {
   id: string;
   idea: string;
@@ -41,7 +44,9 @@ export interface Post {
   keywords: string | null;
   language: string;
   cta: string | null;
+  story_board: string | null;
   created_by: string;
+  created_by_name: string;
   created_at: string;
   updated_at: string;
   platforms: PostPlatform[];

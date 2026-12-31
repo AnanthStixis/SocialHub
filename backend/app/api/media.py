@@ -5,10 +5,12 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.core.config import get_settings
 from app.core.deps import get_current_user, require_roles, STAFF_ROLES
+from app.core.access import can_access, require_re_review
 from app.models.media import MediaAsset
 from app.models.post import Post
 from app.models.user import User
-from app.models.enums import RoleName
+from app.models.enums import AuditAction, RoleName
+from app.services.audit import record_audit
 from app.schemas.media import MediaAssetOut, MediaUrlAttach
 
 router = APIRouter(prefix="/api/posts", tags=["media"])
@@ -22,9 +24,9 @@ ALLOWED_VIDEO_TYPES = {"video/mp4", "video/quicktime", "video/webm"}
 MAX_FILE_SIZE = 50 * 1024 * 1024  # 50MB
 
 
-def _get_post_or_404(db: Session, post_id: str) -> Post:
+def _get_post_or_404(db: Session, post_id: str, user: User) -> Post:
     post = db.get(Post, post_id)
-    if not post or post.deleted_at is not None:
+    if not post or post.deleted_at is not None or not can_access(user, post):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"success": False, "error": {"code": "POST_NOT_FOUND", "message": "Post not found"}},
@@ -43,7 +45,7 @@ async def upload_media(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
 
     if file.content_type in ALLOWED_IMAGE_TYPES:
         media_type = "image"
@@ -78,9 +80,11 @@ async def upload_media(
         mime_type=file.content_type,
         order_index=len(post.media_assets),
     )
+    require_re_review(current_user, post)
     db.add(asset)
     db.commit()
     db.refresh(asset)
+    record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id, metadata={"event": "media_added", "file": asset.file_name})
     return asset
 
 
@@ -99,7 +103,7 @@ def attach_media_url(
     file — useful for media hosted elsewhere, and the only way media will
     actually be reachable by a real platform's API when this app itself is
     only running on localhost."""
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     asset = MediaAsset(
         post_id=post.id,
         uploaded_by=current_user.id,
@@ -109,15 +113,17 @@ def attach_media_url(
         mime_type=None,
         order_index=len(post.media_assets),
     )
+    require_re_review(current_user, post)
     db.add(asset)
     db.commit()
     db.refresh(asset)
+    record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id, metadata={"event": "media_added", "file": asset.file_name})
     return asset
 
 
 @router.get("/{post_id}/media", response_model=list[MediaAssetOut])
-def list_media(post_id: str, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    post = _get_post_or_404(db, post_id)
+def list_media(post_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    post = _get_post_or_404(db, post_id, current_user)
     return post.media_assets
 
 
@@ -126,7 +132,8 @@ def list_media(post_id: str, db: Session = Depends(get_db), _=Depends(get_curren
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(require_roles(*STAFF_ROLES))],
 )
-def delete_media(post_id: str, media_id: str, db: Session = Depends(get_db)):
+def delete_media(post_id: str, media_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    post = _get_post_or_404(db, post_id, current_user)
     asset = db.get(MediaAsset, media_id)
     if not asset or asset.post_id != post_id:
         raise HTTPException(
@@ -139,5 +146,8 @@ def delete_media(post_id: str, media_id: str, db: Session = Depends(get_db)):
             (UPLOAD_DIR / stored_name).unlink(missing_ok=True)
         except Exception:
             pass
+    require_re_review(current_user, post)
+    file_name = asset.file_name
     db.delete(asset)
     db.commit()
+    record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id, metadata={"event": "media_removed", "file": file_name})

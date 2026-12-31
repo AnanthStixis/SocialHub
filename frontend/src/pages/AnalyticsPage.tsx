@@ -36,9 +36,10 @@ type SortKey = "total" | "likes" | "comments" | "date";
 
 const STATUS_ROWS: { key: string; label: string; bar: string }[] = [
   { key: "PUBLISHED", label: "Published", bar: "bg-emerald-500" },
-  { key: "SCHEDULED", label: "Scheduled", bar: "bg-sky-500" },
   { key: "DRAFT", label: "Drafts", bar: "bg-gray-400" },
-  { key: "PARTIALLY_PUBLISHED", label: "Partially published", bar: "bg-amber-500" },
+  { key: "NEW", label: "New", bar: "bg-amber-500" },
+  { key: "READY_TO_REVIEW", label: "Ready to Review", bar: "bg-violet-500" },
+  { key: "READY_TO_PUBLISH", label: "Ready to Publish", bar: "bg-teal-500" },
   { key: "FAILED", label: "Failed", bar: "bg-red-500" },
 ];
 

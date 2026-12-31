@@ -1,25 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import PageHeader from "@/components/PageHeader";
+import PublishConfirmModal from "@/components/PublishConfirmModal";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import toast from "@/lib/toast";
-import { Calendar, Copy, Lock, Save, Send, X } from "lucide-react";
+import { Calendar, Clock, Copy, Lock, Send, X } from "lucide-react";
+import { format } from "date-fns";
 import { api } from "@/lib/api";
+import { canPublish, isAdmin, useAuthStore } from "@/store/auth";
 import { MediaAsset, Platform, Post } from "@/lib/types";
 import { PLATFORM_META, apiErrorMessage } from "@/lib/platforms";
 import { htmlToPlain, textToHtml } from "@/lib/richText";
-import { Button, Card, LoadingSpinner, Tabs } from "@/components/ui";
+import { Button, Card, LoadingSpinner, Dropdown, Tabs } from "@/components/ui";
 import PlatformPreview from "@/components/PlatformPreview";
 import PlatformIcon from "@/components/PlatformIcon";
 import PlatformSelector from "@/components/compose/PlatformSelector";
 import PostEditor from "@/components/compose/PostEditor";
 import MediaUploader, { type LinkedMedia } from "@/components/compose/MediaUploader";
-import SchedulePicker, { ScheduleMode } from "@/components/compose/SchedulePicker";
+import SchedulePicker from "@/components/compose/SchedulePicker";
 import AIAssistant from "@/components/compose/AIAssistant";
 
 const RIGHT_TABS = [
   { id: "preview", label: "Preview" },
   { id: "ai", label: "AI Assistant" },
+];
+
+// SCHEDULE and PUBLISHED are actions; the other three are saved on the post as they are.
+const STATUS_OPTIONS = [
+  { value: "NEW", label: "New", creator: true }, // also set automatically by scheduling
+  { value: "DRAFT", label: "Draft", creator: true },
+  { value: "READY_TO_REVIEW", label: "Ready to Review", creator: true },
+  { value: "READY_TO_PUBLISH", label: "Ready to Publish", creator: false },
+  { value: "PUBLISHED", label: "Published", creator: false },
+  { value: "SCHEDULE", label: "Schedule", creator: true },
 ];
 
 type Contents = Partial<Record<Platform, string>>;
@@ -30,9 +43,12 @@ const deriveIdea = (html: string) => {
 };
 
 // Compose doubles as the editor: /compose creates a post, /compose/:postId edits one.
-export default function ComposePage() {
-  const { postId } = useParams<{ postId?: string }>();
+// Inside a popup it is given the post and `onClose`, and closes instead of changing page.
+export default function ComposePage({ embeddedPostId, onClose }: { embeddedPostId?: string; onClose?: () => void }) {
+  const params = useParams<{ postId?: string }>();
+  const postId = embeddedPostId ?? params.postId;
   const navigate = useNavigate();
+  const leave = (to: string) => (onClose ? onClose() : navigate(to));
   const queryClient = useQueryClient();
 
   // Each platform keeps its own text (HTML); `editing` is the platform whose text is in the editor.
@@ -43,11 +59,15 @@ export default function ComposePage() {
   const [linkedMedia, setLinkedMedia] = useState<LinkedMedia[]>([]);
   const [existingMedia, setExistingMedia] = useState<MediaAsset[]>([]);
   const [removedMediaIds, setRemovedMediaIds] = useState<string[]>([]);
-  const [mode, setMode] = useState<ScheduleMode>("now");
   const [scheduledAt, setScheduledAt] = useState<Date | null>(null);
   const [usedAI, setUsedAI] = useState(false);
+  const [status, setStatus] = useState(""); // nothing is chosen for the user
+  const [storyBoard, setStoryBoard] = useState("");
+  const user = useAuthStore((s) => s.user);
+  const publisher = canPublish(user);
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [rightTab, setRightTab] = useState("preview");
-  const [busy, setBusy] = useState<"save" | "publish" | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
 
   const { data: post, isLoading: loadingPost, error: loadError } = useQuery({
     queryKey: ["post", postId],
@@ -66,13 +86,14 @@ export default function ComposePage() {
     for (const r of rows) if (!(r.platform in loaded)) loaded[r.platform] = r.content ?? "";
     setContents(loaded);
     setEditingPick(null);
+    setStatus(post.status === "SCHEDULED" ? "SCHEDULE" : post.status);
     setExistingMedia(post.media);
     setRemovedMediaIds([]);
-    if (post.status === "SCHEDULED" && post.scheduled_at) {
-      setMode("schedule");
+    if (post.scheduled_at) {
       setScheduledAt(new Date(post.scheduled_at));
     }
     setUsedAI(post.creation_mode === "AI");
+    setStoryBoard(post.story_board ?? "");
   }, [post, navigate]);
 
   // Published posts can be viewed but not changed.
@@ -82,6 +103,12 @@ export default function ComposePage() {
   const failedPlatforms = post?.platforms.filter((p) => p.status === "FAILED").map((p) => p.platform) ?? [];
   // Once some platforms are live, only the failed ones can still be changed.
   const partiallyPublished = post?.status === "PARTIALLY_PUBLISHED" && failedPlatforms.length > 0;
+
+  // A partly published post can only be published again; a published one not at all.
+  const options = readOnly
+    ? STATUS_OPTIONS.filter((o) => o.value === "PUBLISHED")
+    : STATUS_OPTIONS.filter((o) => (publisher || o.creator) && (!partiallyPublished || o.value === "PUBLISHED"));
+  const choice = options.some((o) => o.value === status) ? status : "";
 
   const firstNewImage = useMemo(() => files.find((f) => f.type.startsWith("image/")), [files]);
   const [newImageUrl, setNewImageUrl] = useState<string>();
@@ -140,12 +167,15 @@ export default function ComposePage() {
   }
 
   // Create or update the post so the server matches the form. Returns the post id.
-  async function persist(): Promise<string> {
+  async function persist(newStatus?: string, forSchedule = false): Promise<string> {
     if (!postId || !post) {
       const { data: created } = await api.post<Post>("/posts", {
         idea: deriveIdea(contents[platforms[0]] ?? ""),
         creation_mode: usedAI ? "AI" : "MANUAL",
         platforms,
+        status: newStatus,
+        for_schedule: forSchedule,
+        story_board: storyBoard,
         manual_content: Object.fromEntries(platforms.map((p) => [p, contents[p] ?? ""])),
       });
       await bindAllAccounts(created.id, platforms);
@@ -166,77 +196,75 @@ export default function ComposePage() {
     // Rows not yet tied to a specific Page/account (new or legacy) publish to every connected account.
     const unbound = platforms.filter((p) => !existing.includes(p) || post.platforms.some((r) => r.platform === p && !r.social_account_id));
     await bindAllAccounts(postId, unbound);
-    await api.put(`/posts/${postId}`, { idea: deriveIdea(contents[platforms[0]] ?? "") });
     for (const id of removedMediaIds) await api.delete(`/posts/${postId}/media/${id}`);
     await uploadFiles(postId);
+    // Last, because changing the status can move the post out of a Publisher's view.
+    await api.put(`/posts/${postId}`, { idea: deriveIdea(contents[platforms[0]] ?? ""), status: newStatus, story_board: storyBoard });
     return postId;
   }
 
-  async function handleSave() {
-    if (platforms.length === 0) return toast.error("Please select at least one platform before saving.");
-    setBusy("save");
-    try {
-      const id = await persist();
-      invalidateAll(id);
-      toast.success(postId ? "Your changes have been saved." : "Draft saved successfully.");
-      if (postId) {
-        // Reset transient edit state; the refetch below re-syncs media from the server.
-        setFiles([]);
-        setLinkedMedia([]);
-        setRemovedMediaIds([]);
-        hydratedFor.current = null;
-      } else {
-        navigate(`/compose/${id}`, { replace: true });
-      }
-    } catch (err) {
-      toast.error(apiErrorMessage(err, "We couldn't save your post. Please try again."));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handlePublishOrSchedule() {
+  // `publishNow` is the header button: it publishes whatever status is selected and stays on the post.
+  async function handleSubmit(publishNow = false) {
+    const action = publishNow ? "PUBLISHED" : choice;
     if (platforms.length === 0) return toast.error("Please select at least one platform to continue.");
-    const empty = platforms.find((p) => !plainOf(p).trim());
-    if (empty) {
-      setEditingPick(empty);
-      return toast.error(`Please add content for ${PLATFORM_META[empty].name} before continuing.`);
+    // A draft may be unfinished; everything else needs content that fits.
+    if (action !== "DRAFT") {
+      const empty = platforms.find((p) => !plainOf(p).trim());
+      if (empty) {
+        setEditingPick(empty);
+        return toast.error(`Please add content for ${PLATFORM_META[empty].name} before continuing.`);
+      }
+      const over = platforms.find((p) => plainOf(p).length > PLATFORM_META[p].maxChars);
+      if (over) return toast.error(`Your ${PLATFORM_META[over].name} post exceeds the platform's character limit.`);
     }
-    if (mode === "schedule" && !scheduledAt) return toast.error("Please choose a date and time to schedule this post.");
-    if (mode === "schedule" && scheduledAt && scheduledAt.getTime() <= Date.now()) return toast.error("The scheduled time must be in the future.");
-    const over = platforms.find((p) => plainOf(p).length > PLATFORM_META[p].maxChars);
-    if (over) return toast.error(`Your ${PLATFORM_META[over].name} post exceeds the platform's character limit.`);
+    if (action === "SCHEDULE") {
+      if (!scheduledAt) return toast.error("Please choose a date and time to schedule this post.");
+      if (scheduledAt.getTime() <= Date.now()) return toast.error("The scheduled time must be in the future.");
+    }
 
-    setBusy("publish");
+    setBusy(true);
     let id: string | null = null;
     try {
-      id = await persist();
-      if (mode === "schedule" && scheduledAt) {
+      const saved = ["SCHEDULE", "PUBLISHED"].includes(action) ? undefined : action;
+      id = await persist(saved, action === "SCHEDULE");
+      if (action === "SCHEDULE" && scheduledAt) {
         await api.post(`/posts/${id}/schedule`, {
           scheduled_at: scheduledAt.toISOString(),
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         });
         invalidateAll(id);
-        toast.success("Your post has been scheduled successfully.");
-        navigate("/calendar");
-      } else {
+        toast.success("Scheduled as New. It publishes once marked Ready to Publish.");
+        leave("/calendar");
+      } else if (action === "PUBLISHED") {
         const { data } = await api.post<Post>(`/posts/${id}/publish`, { platforms: partiallyPublished ? failedPlatforms : null });
+        if (publishNow) {
+          // Reload the form from the server so the new status shows.
+          setFiles([]);
+          setLinkedMedia([]);
+          hydratedFor.current = null;
+        }
         invalidateAll(id);
         if (data.status === "PUBLISHED") {
           toast.success("Your post is now live.");
-          navigate("/calendar");
+          if (!publishNow) leave("/calendar");
+          else if (!postId) navigate(`/compose/${id}`, { replace: true });
         } else {
           toast.error("Publishing was not fully successful. Review the Publishing page for details.");
-          navigate(`/compose/${id}`, { replace: true });
+          if (!onClose) navigate(`/compose/${id}`, { replace: true });
           hydratedFor.current = null;
         }
+      } else {
+        invalidateAll(id);
+        toast.success("Your post has been saved.");
+        leave("/posts");
       }
     } catch (err) {
-      toast.error(apiErrorMessage(err, mode === "schedule" ? "We couldn't schedule your post. Please try again." : "We couldn't publish your post. Please try again."));
+      toast.error(apiErrorMessage(err, "We couldn't submit your post. Please try again."));
       // The post now exists server-side; move to its edit URL so a retry updates it instead of duplicating it.
       if (id && !postId) navigate(`/compose/${id}`, { replace: true });
     } finally {
-      setBusy(null);
+      setBusy(false);
+      setConfirmPublish(false);
     }
   }
 
@@ -251,21 +279,45 @@ export default function ComposePage() {
     toast.success(`AI content applied to ${PLATFORM_META[target].name}.`);
   }
 
+  const publishNowButton = isAdmin(user) && !readOnly && (
+    <Button variant="publish" onClick={() => setConfirmPublish(true)} disabled={busy || platforms.length === 0} className="h-[42px] shrink-0 justify-center">
+      <Send size={16} /> Publish Now
+    </Button>
+  );
+
   if (postId && loadingPost) return <LoadingSpinner size="lg" className="text-primary-500" />;
   if (postId && loadError) return <p className="text-sm text-red-600">Could not load this post.</p>;
 
   return (
     <div className="mx-auto max-w-7xl">
-      <PageHeader
-        title={readOnly ? "View Post" : postId ? "Edit Post" : "Create Post"}
-        description={readOnly ? "This post has been published, so it is read-only." : postId ? "Update your post, then save, reschedule or publish it" : "Create and schedule posts across your connected platforms"}
-      />
+      {!onClose && (
+        <PageHeader
+          title={readOnly ? "View Post" : postId ? "Edit Post" : "Create Post"}
+          description={readOnly ? "This post has been published, so it is read-only." : postId ? "Update your post, choose its status and submit" : "Create and schedule posts across your connected platforms"}
+        />
+      )}
+      {confirmPublish && (
+        <PublishConfirmModal
+          title={post?.idea ?? deriveIdea(contents[platforms[0]] ?? "")}
+          platforms={partiallyPublished ? failedPlatforms : platforms}
+          scheduled={!!post?.scheduled_at}
+          busy={busy}
+          onConfirm={() => handleSubmit(true)}
+          onClose={() => setConfirmPublish(false)}
+        />
+      )}
 
       <div className="flex flex-col items-start gap-6 lg:flex-row">
         <div className="w-full min-w-0 space-y-5 lg:flex-[65]">
           {readOnly && (
             <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
               <Lock size={16} /> Published — editing and publishing are disabled.
+            </div>
+          )}
+          {post?.scheduled_at && !readOnly && (
+            <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800">
+              <Clock size={16} className="mt-0.5 shrink-0" />
+              Scheduled for {format(new Date(post.scheduled_at), "EEE, MMM d, yyyy 'at' h:mm a")}. It publishes only if it is Ready to Publish by then; otherwise it fails.
             </div>
           )}
           <div className={readOnly ? "space-y-5 opacity-70" : "space-y-5"} {...lock}>
@@ -352,29 +404,54 @@ export default function ComposePage() {
 
           <Card>
             <Card.Header>
-              <h2 className="text-sm font-semibold text-gray-900">Timing</h2>
+              <h2 className="text-sm font-semibold text-gray-900">Story Board</h2>
+              <p className="mt-0.5 text-xs text-gray-500">Internal reference for your team. It is never published.</p>
             </Card.Header>
-            <SchedulePicker mode={mode} onModeChange={setMode} scheduledAt={scheduledAt} onChange={setScheduledAt} />
+            <textarea
+              aria-label="Story Board"
+              value={storyBoard}
+              onChange={(e) => setStoryBoard(e.target.value)}
+              rows={5}
+              maxLength={5000}
+              placeholder="Notes about the image, video or idea: scenes, references, links..."
+              className="w-full resize-y rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+            />
           </Card>
 
           </div>
 
-          <div className="flex items-center gap-3 pb-6">
-            <Button variant="outline" onClick={handleSave} loading={busy === "save"} disabled={busy !== null || readOnly}>
-              <Save size={16} /> {postId ? "Save Changes" : "Save Draft"}
-            </Button>
-            <Button onClick={handlePublishOrSchedule} loading={busy === "publish"} disabled={busy !== null || readOnly} className="flex-1 sm:flex-none">
-              {mode === "schedule" ? (
-                <>
-                  <Calendar size={16} /> {post?.status === "SCHEDULED" ? "Reschedule Post" : "Schedule Post"}
-                </>
-              ) : (
-                <>
-                  <Send size={16} /> {readOnly ? "Published" : "Publish Now"}
-                </>
+          {/* Status on its own shares a row with the button; scheduling adds a date and moves the button to a footer. */}
+          <Card className="!p-5">
+            <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end">
+              <div className="flex flex-col gap-1.5 sm:min-w-52 sm:flex-1">
+                <span className="text-sm font-semibold text-gray-900">Status</span>
+                <Dropdown label="Status" placeholder="Select status" options={options} value={choice} disabled={readOnly} onChange={setStatus} />
+              </div>
+              {choice === "SCHEDULE" && <SchedulePicker scheduledAt={scheduledAt} onChange={setScheduledAt} />}
+              {(choice || isAdmin(user)) && choice !== "SCHEDULE" && !readOnly && (
+                <div className="flex gap-3 [&>button]:flex-1 sm:[&>button]:min-w-36">
+                  <Button onClick={() => handleSubmit()} loading={busy} disabled={busy || !choice} className="h-[42px] justify-center">
+                    <Send size={16} /> Submit
+                  </Button>
+                  {publishNowButton}
+                </div>
               )}
-            </Button>
-          </div>
+            </div>
+            {choice === "SCHEDULE" && (
+              <div className="mt-4 flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <p className="flex items-center gap-2 text-sm text-gray-500">
+                  <Clock size={15} className="shrink-0 text-primary-600" />
+                  {scheduledAt ? format(scheduledAt, "EEE, MMM d, yyyy 'at' h:mm a") : "It starts as New and needs review"}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {publishNowButton}
+                  <Button onClick={() => handleSubmit()} loading={busy} disabled={busy} className="h-[42px] shrink-0 justify-center">
+                    <Calendar size={16} /> {post?.scheduled_at ? "Reschedule Post" : "Schedule Post"}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
         </div>
 
         <div className="w-full min-w-0 lg:sticky lg:top-0 lg:flex-[35]">

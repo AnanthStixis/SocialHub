@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarDays, ChevronDown, Download, FileSpreadsheet, FileText, FileType2, Search } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import toast from "@/lib/toast";
 import { api } from "@/lib/api";
 import { ALL_PLATFORMS, Platform } from "@/lib/types";
 import PlatformIcon from "@/components/PlatformIcon";
+import { Dropdown } from "@/components/ui";
 
 export const RANGES: { key: string; label: string; days?: number }[] = [
   { key: "today", label: "Today", days: 0 },
@@ -21,10 +23,12 @@ export interface StatusOption {
 
 export const POST_STATUSES: StatusOption[] = [
   { key: "ALL", label: "All" },
-  { key: "DRAFT", label: "Drafts", dot: "bg-gray-400" },
+  { key: "DRAFT", label: "Draft", dot: "bg-gray-400" },
+  { key: "NEW", label: "New", dot: "bg-amber-500" },
+  { key: "READY_TO_REVIEW", label: "Ready to Review", dot: "bg-violet-500" },
+  { key: "READY_TO_PUBLISH", label: "Ready to Publish", dot: "bg-teal-500" },
   { key: "SCHEDULED", label: "Scheduled", dot: "bg-sky-500" },
   { key: "PUBLISHED", label: "Published", dot: "bg-emerald-500" },
-  { key: "PARTIALLY_PUBLISHED", label: "Partially Published", dot: "bg-amber-500" },
   { key: "FAILED", label: "Failed", dot: "bg-red-500" },
 ];
 
@@ -42,6 +46,7 @@ export interface FilterState {
   search: string;
   status: string;
   platform: string;
+  creator: string;
   range: string;
   customFrom: string;
   customTo: string;
@@ -49,7 +54,9 @@ export interface FilterState {
 
 /** Filter state + the API query params it produces (debounced search, local-midnight date bounds). */
 export function useFilters(onChange?: () => void, statusKey = "status_filter", initialRange = "today") {
-  const [state, setState] = useState<FilterState>({ search: "", status: "ALL", platform: "ALL", range: initialRange, customFrom: "", customTo: "" });
+  // A link such as /posts?status=FAILED&range=all (from the dashboard cards) sets the starting filters.
+  const [query] = useSearchParams();
+  const [state, setState] = useState<FilterState>({ search: "", status: query.get("status") ?? "ALL", platform: "ALL", creator: "ALL", range: query.get("range") ?? initialRange, customFrom: "", customTo: "" });
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
     const t = setTimeout(() => setDebounced(state.search.trim()), 300);
@@ -65,6 +72,7 @@ export function useFilters(onChange?: () => void, statusKey = "status_filter", i
   if (debounced) params.search = debounced;
   if (state.status !== "ALL") params[statusKey] = state.status;
   if (state.platform !== "ALL") params.platform = state.platform;
+  if (state.creator !== "ALL") params.created_by = state.creator;
   const days = RANGES.find((r) => r.key === state.range)?.days;
   if (days !== undefined) {
     const from = startOfDay(new Date());
@@ -158,7 +166,7 @@ export function DownloadMenu({ endpoint, params }: { endpoint: string; params: R
   async function download(fmt: string) {
     setBusy(fmt);
     try {
-      const res = await api.get(endpoint, { params: { ...params, format: fmt }, responseType: "blob" });
+      const res = await api.get(endpoint, { params: { ...params, format: fmt }, responseType: "blob", overlay: "Preparing report..." });
       const name = /filename="?([^";]+)"?/.exec(res.headers["content-disposition"] ?? "")?.[1] ?? `report.${fmt}`;
       const url = URL.createObjectURL(res.data);
       const a = document.createElement("a");
@@ -209,11 +217,13 @@ export default function FilterPanel({
   statuses,
   searchPlaceholder,
   reportEndpoint,
+  creators,
 }: {
   filters: ReturnType<typeof useFilters>;
   statuses: StatusOption[];
   searchPlaceholder: string;
   reportEndpoint: string;
+  creators?: { id: string; name: string }[]; // shows the "Created by" filter
 }) {
   const { state, set, params } = filters;
   return (
@@ -268,11 +278,29 @@ export default function FilterPanel({
         <DownloadMenu endpoint={reportEndpoint} params={params} />
       </div>
 
-      <div className="mt-4 flex flex-col gap-4 border-t border-gray-100 pt-4 lg:flex-row lg:gap-10">
+      <div className="mt-4 flex flex-col gap-4 border-t border-gray-100 pt-4 lg:flex-row lg:flex-wrap lg:gap-x-10">
         <div>
           <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-gray-400">Status</p>
-          <Pills value={state.status} onChange={(status) => set({ status })} options={statuses.map((s) => ({ id: s.key, label: s.label, dot: s.dot }))} />
+          <Dropdown
+            label="Status"
+            className="lg:w-56"
+            value={state.status}
+            onChange={(status) => set({ status })}
+            options={statuses.map((s) => ({ value: s.key, label: s.key === "ALL" ? "All statuses" : s.label, dot: s.dot }))}
+          />
         </div>
+        {creators && (
+          <div>
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-gray-400">Created by</p>
+            <Dropdown
+              label="Created by"
+              className="lg:w-56"
+              value={state.creator}
+              onChange={(creator) => set({ creator })}
+              options={[{ value: "ALL", label: "Everyone" }, ...creators.map((c) => ({ value: c.id, label: c.name }))]}
+            />
+          </div>
+        )}
         <div>
           <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-gray-400">Platform</p>
           <Pills

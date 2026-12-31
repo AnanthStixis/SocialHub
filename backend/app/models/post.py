@@ -20,8 +20,10 @@ class Post(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
     keywords: Mapped[str | None] = mapped_column(String(500))
     language: Mapped[str] = mapped_column(String(50), default="English")
     cta: Mapped[str | None] = mapped_column(String(255))
+    story_board: Mapped[str | None] = mapped_column(Text)  # internal notes, never published
     created_by: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True)
 
+    creator: Mapped["User"] = relationship()
     platforms: Mapped[list["PostPlatform"]] = relationship(back_populates="post", cascade="all, delete-orphan")
     versions: Mapped[list["PostVersion"]] = relationship(back_populates="post", cascade="all, delete-orphan")
     scheduled_posts: Mapped[list["ScheduledPost"]] = relationship(
@@ -30,6 +32,10 @@ class Post(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
     media_assets: Mapped[list["MediaAsset"]] = relationship(
         back_populates="post", cascade="all, delete-orphan", order_by="MediaAsset.order_index"
     )
+
+    @property
+    def created_by_name(self) -> str:
+        return self.creator.full_name if self.creator else ""
 
     @property
     def scheduled_at(self) -> datetime | None:

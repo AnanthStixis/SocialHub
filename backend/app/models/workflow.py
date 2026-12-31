@@ -20,6 +20,7 @@ class ScheduledPost(Base, UUIDMixin, TimestampMixin):
     timezone: Mapped[str] = mapped_column(String(100), default="UTC")
     created_by: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
     cancelled: Mapped[bool] = mapped_column(Boolean, default=False)
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     post: Mapped["Post"] = relationship(back_populates="scheduled_posts")
 

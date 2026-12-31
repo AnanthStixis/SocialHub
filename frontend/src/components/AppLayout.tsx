@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import {
+import { History,
   LayoutDashboard,
   PenSquare,
   Calendar,
@@ -23,10 +23,11 @@ import UserMenu, { Avatar } from "@/components/UserMenu";
 import { useOrganization } from "@/lib/organization";
 import { nameParts, roleLabel } from "@/lib/user";
 import { api } from "@/lib/api";
-import type { Page, Post } from "@/lib/types";
+import { useLiveUpdates } from "@/lib/liveUpdates";
+import { statusText, type Page, type Post } from "@/lib/types";
 import { htmlToPlain } from "@/lib/richText";
 
-// adminOnly items are hidden from (and blocked for) the Publisher role.
+// adminOnly items are hidden from (and blocked for) Publishers and Creators.
 const navItems: { to: string; label: string; icon: typeof Send; group: string; adminOnly?: boolean }[] = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, group: "Workspace" },
   { to: "/compose", label: "Create Post", icon: PenSquare, group: "Workspace" },
@@ -34,6 +35,7 @@ const navItems: { to: string; label: string; icon: typeof Send; group: string; a
   { to: "/posts", label: "All Posts", icon: FileText, group: "Workspace" },
   { to: "/publishing", label: "Publishing", icon: Send, group: "Insights" },
   { to: "/analytics", label: "Analytics", icon: BarChart3, group: "Insights" },
+  { to: "/activity", label: "Activity", icon: History, group: "Manage", adminOnly: true },
   { to: "/team", label: "Team & Roles", icon: Users, group: "Manage", adminOnly: true },
   { to: "/email-template", label: "Email Template", icon: Mail, group: "Manage", adminOnly: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "Manage", adminOnly: true },
@@ -115,7 +117,7 @@ function HeaderSearch() {
                 <span className="flex w-full items-center justify-between gap-3">
                   <span className="truncate text-sm font-medium text-gray-900">{p.idea}</span>
                   <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-gray-500">
-                    {p.status.replace(/_/g, " ")}
+                    {statusText(p.status)}
                   </span>
                 </span>
                 {snippet && <span className="line-clamp-1 w-full text-xs text-gray-500">{snippet}</span>}
@@ -240,6 +242,7 @@ export default function AppLayout() {
   const navigate = useNavigate();
   const org = useOrganization();
   const [collapsed, setCollapsed] = useState(false);
+  useLiveUpdates();
 
   const { data: unread } = useQuery({
     queryKey: ["notifications-unread-count"],

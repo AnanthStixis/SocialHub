@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import HTTPException as StarletteHTTPException, RequestValidationError
 from app.core.config import get_settings
 from app.core.security import EncryptionKeyError
-from app.api import auth, dashboard, posts, social_accounts, platform_apps, calendar, notifications, publishing, media, ai_settings, ai, team, email_template, reports, organization
+from app.api import auth, dashboard, posts, social_accounts, platform_apps, calendar, notifications, publishing, media, ai_settings, ai, team, email_template, reports, organization, activity
 from app.services.scheduler import scheduler_loop
 
 settings = get_settings()
@@ -74,6 +74,7 @@ app.include_router(team.router)
 app.include_router(organization.router)
 app.include_router(email_template.router)
 app.include_router(reports.router)
+app.include_router(activity.router)
 
 _uploads_dir = Path(__file__).resolve().parent.parent / "uploads"
 _uploads_dir.mkdir(exist_ok=True)

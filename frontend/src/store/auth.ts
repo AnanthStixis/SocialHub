@@ -12,6 +12,8 @@ export interface AuthUser {
 }
 
 export const isAdmin = (u: AuthUser | null) => !!u?.roles.includes("ADMIN");
+// Admins and Publishers may publish immediately; Creators draft, send for review or schedule.
+export const canPublish = (u: AuthUser | null) => isAdmin(u) || !!u?.roles.includes("PUBLISHER");
 
 interface AuthState {
   accessToken: string | null;

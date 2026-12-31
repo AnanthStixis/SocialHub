@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
+import { canPublish, useAuthStore } from "@/store/auth";
 import { Page, Platform, PublishingJob } from "@/lib/types";
 import FilterPanel, { JOB_STATUSES, useFilters } from "@/components/FilterPanel";
 import PlatformIcon from "@/components/PlatformIcon";
@@ -31,6 +32,7 @@ export default function PublishingPage() {
   });
   const jobs = data?.items;
 
+  const mayPublish = canPublish(useAuthStore((s) => s.user));
   const retryMutation = useMutation({
     mutationFn: async (jobId: string) => api.post(`/publishing/jobs/${jobId}/retry`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publishing-jobs"] }),
@@ -102,7 +104,7 @@ export default function PublishingPage() {
                   </td>
                   <td className="px-4 py-3 text-gray-500">{new Date(job.updated_at).toLocaleString()}</td>
                   <td className="px-4 py-3">
-                    {(job.status === "FAILED" || job.status === "RETRYING") && (
+                    {mayPublish && (job.status === "FAILED" || job.status === "RETRYING") && (
                       <Button variant="outline" size="sm" onClick={() => retryMutation.mutate(job.id)} disabled={retryMutation.isPending}>
                         <RefreshCw size={12} /> Retry
                       </Button>

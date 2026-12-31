@@ -6,7 +6,9 @@ from app.db.session import get_db
 from app.core.security import decode_token
 from app.models.user import User
 
-STAFF_ROLES = ("ADMIN", "PUBLISHER")  # Admin: everything. Publisher: content work, no settings/team.
+# Admin: everything. Publisher and Creator: content work, no settings/team (see core/access.py).
+STAFF_ROLES = ("ADMIN", "PUBLISHER", "CREATOR")
+PUBLISHING_ROLES = ("ADMIN", "PUBLISHER")  # may publish immediately
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 

@@ -3,7 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
-from app.core.deps import get_current_user, require_roles, STAFF_ROLES
+from app.core.deps import get_current_user, require_roles, STAFF_ROLES, PUBLISHING_ROLES
+from app.core.access import can_access, require_re_review, visible_posts
+from app.services.alerts import alert_staff, local_time
+from app.services.schedules import REMINDER_LEAD, awaiting_publish, cancel_schedules
 from app.models.post import Post, PostPlatform
 from app.models.ai import AIGeneration, AIGenerationVersion
 from app.models.workflow import ScheduledPost, PublishingJob
@@ -33,13 +36,37 @@ from app.models.enums import NotificationType
 router = APIRouter(prefix="/api/posts", tags=["posts"])
 
 
-def _get_post_or_404(db: Session, post_id: str) -> Post:
+def _check_creator_status(user: User, new_status: str | None) -> None:
+    if set(user.role_names) & set(PUBLISHING_ROLES):
+        return
+    if new_status not in (None, "DRAFT", "NEW", "READY_TO_REVIEW"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"success": False, "error": {"code": "STATUS_NOT_ALLOWED", "message": "You can only choose Draft, New, Ready to Review or Schedule"}},
+        )
+
+
+def _tell_staff(db: Session, post: Post, actor: User, verb: str) -> None:
+    """Bell alert to the other Admins and Publishers about a new or re-statused post."""
+    label = post.status.value.replace("_", " ").title().replace("To ", "to ")
+    title = {"DRAFT": "New draft", "READY_TO_REVIEW": "Post ready to review"}.get(post.status.value, "New post")
+    if verb == "updated" and post.status == PostStatus.DRAFT:
+        title = "Post moved to draft"
+    alert_staff(
+        db, post, NotificationType.CONTENT_GENERATED, title,
+        f'{actor.full_name} {verb} "{post.idea}" ({label}).', exclude=actor.id, email=False,
+    )
+
+
+def _get_post_or_404(db: Session, post_id: str, user: User | None = None) -> Post:
+    """Pass `user` when looking a post up on their behalf. It is left out when
+    returning a post they have just changed."""
     post = db.scalar(
         select(Post)
         .options(selectinload(Post.platforms), selectinload(Post.media_assets))
         .where(Post.id == post_id, Post.deleted_at.is_(None))
     )
-    if not post:
+    if not post or (user and not can_access(user, post)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"success": False, "error": {"code": "POST_NOT_FOUND", "message": "Post not found"}},
@@ -59,8 +86,13 @@ def apply_post_filters(query, status_filter=None, created_by=None, platform=None
         query = query.where(Post.created_at >= date_from)
     if date_to:
         query = query.where(Post.created_at < date_to)
-    if status_filter:
-        query = query.where(Post.status == status_filter)
+    if status_filter == PostStatus.SCHEDULED.value:
+        query = query.where(awaiting_publish())
+    elif status_filter:
+        statuses = [status_filter]
+        if status_filter == PostStatus.FAILED.value:
+            statuses.append(PostStatus.PARTIALLY_PUBLISHED.value)
+        query = query.where(Post.status.in_(statuses))
     if created_by:
         query = query.where(Post.created_by == created_by)
     if platform:
@@ -79,20 +111,29 @@ def list_posts(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=15, ge=1, le=100),
     db: Session = Depends(get_db),
-    _=Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
     query = apply_post_filters(select(Post), status_filter, created_by, platform, search, date_from, date_to)
+    query = query.where(visible_posts(current_user))
 
     total = db.scalar(select(func.count()).select_from(query.with_only_columns(Post.id).distinct().subquery()))
 
     query = (
-        query.options(selectinload(Post.platforms))
+        query.options(selectinload(Post.platforms), selectinload(Post.creator))
         .order_by(Post.created_at.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
     )
     items = db.scalars(query).unique().all()
     return Page(items=items, total=total or 0, page=page, page_size=page_size)
+
+
+@router.get("/creators")
+def list_creators(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """People who created at least one post the user can see, for the "Created by" filter."""
+    authors = select(Post.created_by).where(Post.deleted_at.is_(None), visible_posts(current_user))
+    users = db.scalars(select(User).where(User.id.in_(authors)).order_by(User.full_name)).all()
+    return [{"id": u.id, "name": u.full_name} for u in users]
 
 
 @router.post(
@@ -109,6 +150,7 @@ def create_post(payload: PostCreate, db: Session = Depends(get_db), current_user
             detail={"success": False, "error": {"code": "INVALID_PLATFORM", "message": "One or more platforms are invalid"}},
         )
 
+    _check_creator_status(current_user, payload.status)
     post = Post(
         idea=payload.idea,
         creation_mode=payload.creation_mode,
@@ -119,8 +161,9 @@ def create_post(payload: PostCreate, db: Session = Depends(get_db), current_user
         keywords=payload.keywords,
         language=payload.language,
         cta=payload.cta,
+        story_board=payload.story_board,
         created_by=current_user.id,
-        status=PostStatus.DRAFT,
+        status=PostStatus(payload.status),
     )
     db.add(post)
     db.flush()
@@ -139,13 +182,15 @@ def create_post(payload: PostCreate, db: Session = Depends(get_db), current_user
         )
 
     db.commit()
-    record_audit(db, current_user.id, AuditAction.POST_CREATED, "Post", post.id)
+    record_audit(db, current_user.id, AuditAction.POST_CREATED, "Post", post.id, metadata={"status": post.status.value})
+    if not payload.for_schedule:
+        _tell_staff(db, post, current_user, "created")
     return _get_post_or_404(db, post.id)
 
 
 @router.get("/{post_id}", response_model=PostOut)
-def get_post(post_id: str, db: Session = Depends(get_db), _=Depends(get_current_user)):
-    return _get_post_or_404(db, post_id)
+def get_post(post_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return _get_post_or_404(db, post_id, current_user)
 
 
 @router.put(
@@ -154,12 +199,51 @@ def get_post(post_id: str, db: Session = Depends(get_db), _=Depends(get_current_
     dependencies=[Depends(require_roles(*STAFF_ROLES))],
 )
 def update_post(post_id: str, payload: PostUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    post = _get_post_or_404(db, post_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    post = _get_post_or_404(db, post_id, current_user)
+    changes = payload.model_dump(exclude_unset=True)
+    new_status = changes.pop("status", None)
+    old_status = post.status.value
+    if new_status:
+        _check_creator_status(current_user, new_status)
+        if post.status not in (
+            PostStatus.SCHEDULED,
+            PostStatus.DRAFT,
+            PostStatus.NEW,
+            PostStatus.READY_TO_REVIEW,
+            PostStatus.READY_TO_PUBLISH,
+            PostStatus.FAILED,
+            PostStatus.CANCELLED,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "success": False,
+                    "error": {"code": "STATUS_LOCKED", "message": "The status of a published post can't be changed"},
+                },
+            )
+        post.status = PostStatus(new_status)
+        if post.status == PostStatus.DRAFT:
+            cancel_schedules(post)  # a draft isn't waiting for review
+    for field, value in changes.items():
         setattr(post, field, value)
     snapshot_post(db, post, "Post details edited", current_user.id)
     db.commit()
-    record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id)
+    moved = post.status.value != old_status
+    # Publishers can't see New posts, so tell them once a scheduled one is ready.
+    if old_status == PostStatus.NEW.value and post.status == PostStatus.READY_TO_REVIEW and post.scheduled_at:
+        alert_staff(
+            db,
+            post,
+            NotificationType.SCHEDULED,
+            "Scheduled post needs review",
+            f"\"{post.idea}\" is ready for review. Set it to Ready to Publish before its scheduled time.",
+        )
+    record_audit(
+        db, current_user.id, AuditAction.POST_EDITED, "Post", post.id,
+        metadata={"status_from": old_status, "status_to": post.status.value} if moved else None,
+    )
+    if moved and post.status in (PostStatus.DRAFT, PostStatus.READY_TO_REVIEW) and not (old_status == PostStatus.NEW.value and post.scheduled_at):
+        _tell_staff(db, post, current_user, "updated")
     return _get_post_or_404(db, post.id)
 
 
@@ -168,12 +252,13 @@ def update_post(post_id: str, payload: PostUpdate, db: Session = Depends(get_db)
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(require_roles(*STAFF_ROLES))],
 )
-def delete_post(post_id: str, db: Session = Depends(get_db)):
+def delete_post(post_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     from datetime import datetime, timezone
 
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     post.deleted_at = datetime.now(timezone.utc)
     db.commit()
+    record_audit(db, current_user.id, AuditAction.POST_DELETED, "Post", post.id)
 
 
 @router.put(
@@ -188,7 +273,7 @@ def update_platform_content(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     matching_rows = [p for p in post.platforms if p.platform.value == platform]
     if not matching_rows:
         raise HTTPException(
@@ -199,9 +284,10 @@ def update_platform_content(
         pp.content = payload.content
         pp.hashtags = payload.hashtags
         pp.status = PlatformContentStatus.EDITED
+    require_re_review(current_user, post)
     snapshot_post(db, post, f"{platform} content edited", current_user.id)
     db.commit()
-    record_audit(db, current_user.id, AuditAction.POST_EDITED, "PostPlatform", pp.id)
+    record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id, metadata={"content": platform})
     return _get_post_or_404(db, post.id)
 
 
@@ -214,7 +300,7 @@ def add_platform(post_id: str, platform: str, db: Session = Depends(get_db), cur
     """Re-include a platform on this post (e.g. after removing it) — a post
     targets every connected platform by default, and this is how you bring
     one back if you'd excluded it."""
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     try:
         platform_enum = Platform(platform.upper())
     except ValueError:
@@ -227,6 +313,7 @@ def add_platform(post_id: str, platform: str, db: Session = Depends(get_db), cur
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"success": False, "error": {"code": "PLATFORM_EXISTS", "message": "This platform is already included on the post"}},
         )
+    require_re_review(current_user, post)
     db.add(PostPlatform(post_id=post.id, platform=platform_enum, content=None, hashtags=[], status=PlatformContentStatus.PENDING))
     db.commit()
     record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id, metadata={"added_platform": platform_enum.value})
@@ -242,7 +329,7 @@ def remove_platform(post_id: str, platform: str, db: Session = Depends(get_db), 
     """Exclude a platform from this post — it targets every connected
     platform by default, so this is how you customize an individual post to
     only some of them. A post must always keep at least one platform."""
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     try:
         platform_enum = Platform(platform.upper())
     except ValueError:
@@ -273,6 +360,7 @@ def remove_platform(post_id: str, platform: str, db: Session = Depends(get_db), 
                 },
             },
         )
+    require_re_review(current_user, post)
     for pp in rows_to_remove:
         db.delete(pp)
     db.commit()
@@ -297,7 +385,7 @@ def set_platform_accounts(
     "all currently connected"). Reconciles the post_platforms rows for this
     platform to match, carrying over existing content/hashtags so newly
     added rows aren't blank."""
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     try:
         platform_enum = Platform(platform.upper())
     except ValueError:
@@ -376,7 +464,7 @@ def generate_content(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     if payload.topic:
         post.idea = payload.topic
         post.creation_mode = "AI"
@@ -438,6 +526,7 @@ def generate_content(
         )
 
     post.creation_mode = "AI"
+    require_re_review(current_user, post)
     snapshot_post(db, post, "AI generated", current_user.id)
     notify(
         db,
@@ -464,7 +553,7 @@ def regenerate_content(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     matching_rows = [p for p in post.platforms if p.platform.value == payload.platform]
     if not matching_rows:
         raise HTTPException(
@@ -499,6 +588,7 @@ def regenerate_content(
     db.add(generation)
     db.flush()
 
+    require_re_review(current_user, post)
     platform_content = generated[payload.platform]
     for pp in matching_rows:
         pp.content = platform_content.content
@@ -517,14 +607,14 @@ def regenerate_content(
 
     snapshot_post(db, post, f"{payload.platform} regenerated: {payload.instruction or 'no instruction'}", current_user.id)
     db.commit()
-    record_audit(db, current_user.id, AuditAction.AI_GENERATED, "PostPlatform", pp.id, metadata={"instruction": payload.instruction})
+    record_audit(db, current_user.id, AuditAction.AI_GENERATED, "Post", post.id, metadata={"platforms": [payload.platform], "instruction": payload.instruction})
     return _get_post_or_404(db, post.id)
 
 
 @router.post(
     "/{post_id}/publish",
     response_model=PostOut,
-    dependencies=[Depends(require_roles(*STAFF_ROLES))],
+    dependencies=[Depends(require_roles(*PUBLISHING_ROLES))],
 )
 def publish_now(
     post_id: str,
@@ -532,7 +622,7 @@ def publish_now(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     if post.status in (PostStatus.PUBLISHED,):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -574,7 +664,7 @@ def schedule_post(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    post = _get_post_or_404(db, post_id)
+    post = _get_post_or_404(db, post_id, current_user)
     if post.status == PostStatus.PUBLISHED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -602,25 +692,27 @@ def schedule_post(
         if not sp.cancelled:
             sp.cancelled = True
 
+    now = datetime.now(timezone.utc)
     db.add(
         ScheduledPost(
             post_id=post.id,
             scheduled_at=payload.scheduled_at,
             timezone=payload.timezone,
             created_by=current_user.id,
+            # Due within the reminder window already: the alert below covers it.
+            reminder_sent_at=now if payload.scheduled_at - now <= REMINDER_LEAD else None,
         )
     )
-    post.status = PostStatus.SCHEDULED
-    notify(
+    post.status = PostStatus.NEW
+    alert_staff(
         db,
-        current_user.id,
+        post,
         NotificationType.SCHEDULED,
-        "Post scheduled",
-        f"\"{post.idea}\" will be published on {payload.scheduled_at.strftime('%b %d, %Y at %H:%M')} ({payload.timezone}).",
-        "Post",
-        post.id,
+        "New scheduled post",
+        f"\"{post.idea}\" is scheduled for {local_time(payload.scheduled_at, payload.timezone)}. "
+        "Set it to Ready to Publish before then, or it will fail.",
+        (current_user.id,),
     )
-    db.commit()
     record_audit(db, current_user.id, AuditAction.SCHEDULED, "Post", post.id, metadata={"scheduled_at": payload.scheduled_at.isoformat()})
     return _get_post_or_404(db, post.id)
 
@@ -631,8 +723,8 @@ def schedule_post(
     dependencies=[Depends(require_roles(*STAFF_ROLES))],
 )
 def cancel_schedule(post_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    post = _get_post_or_404(db, post_id)
-    if post.status != PostStatus.SCHEDULED:
+    post = _get_post_or_404(db, post_id, current_user)
+    if not post.scheduled_at:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"success": False, "error": {"code": "NOT_SCHEDULED", "message": "This post is not currently scheduled"}},
@@ -642,4 +734,5 @@ def cancel_schedule(post_id: str, db: Session = Depends(get_db), current_user: U
             sp.cancelled = True
     post.status = PostStatus.DRAFT
     db.commit()
+    record_audit(db, current_user.id, AuditAction.POST_EDITED, "Post", post.id, metadata={"event": "schedule_cancelled"})
     return _get_post_or_404(db, post.id)

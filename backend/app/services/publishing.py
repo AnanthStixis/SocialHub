@@ -30,7 +30,7 @@ def _resolve_account_credentials(db: Session, post_platform: PostPlatform) -> tu
 
     query = select(SocialAccount).options(selectinload(SocialAccount.token)).where(SocialAccount.deleted_at.is_(None))
     if post_platform.social_account_id:
-        query = query.where(SocialAccount.id == post_platform.social_account_id)
+        query = query.where(SocialAccount.id == post_platform.social_account_id, SocialAccount.status != SocialAccountStatus.DISCONNECTED)
     else:
         query = query.where(
             SocialAccount.platform == post_platform.platform,
@@ -144,15 +144,49 @@ def publish_post_platform(db: Session, post_platform: PostPlatform) -> Publishin
     return job
 
 
-def publish_post(db: Session, post: Post, platforms: list[str] | None, user_id: str | None) -> Post:
+def _retarget(db: Session, post: Post) -> None:
+    """Move unpublished content off accounts that are no longer selected, so a post
+    saved before the selection changed still goes to the chosen accounts."""
+    connected = db.scalars(
+        select(SocialAccount)
+        .where(SocialAccount.deleted_at.is_(None), SocialAccount.status != SocialAccountStatus.DISCONNECTED)
+        .order_by(SocialAccount.created_at.asc())
+    ).all()
+    usable = {a.id for a in connected}
+    for platform in {pp.platform for pp in post.platforms}:
+        rows = [pp for pp in post.platforms if pp.platform == platform]
+        stale = [
+            pp for pp in rows
+            if pp.social_account_id and pp.social_account_id not in usable and pp.status != PlatformContentStatus.PUBLISHED
+        ]
+        if not stale:
+            continue
+        taken = {pp.social_account_id for pp in rows if pp not in stale}
+        free = [a.id for a in connected if a.platform == platform and a.id not in taken]
+        remaining = len(rows)
+        for row in stale:
+            if free:
+                row.social_account_id = free.pop(0)
+            elif remaining > 1 and not db.scalar(select(PublishingJob.id).where(PublishingJob.post_platform_id == row.id)):
+                post.platforms.remove(row)
+                remaining -= 1
+            elif remaining == 1:
+                row.social_account_id = None  # fails with "no connected account"
+    db.flush()
+
+
+def publish_post(db: Session, post: Post, platforms: list[str] | None, user_id: str | None, automatic: bool = False) -> Post:
     """Publish a post to some or all of its platforms independently. One
     platform failing never blocks the others; overall post status reflects
     the aggregate outcome."""
+    if not settings.DEMO_MODE:
+        _retarget(db, post)
     targets = [pp for pp in post.platforms if platforms is None or pp.platform.value in platforms]
+    auto = {"automatic": True} if automatic else {}  # run by the scheduler, not a person
 
     post.status = PostStatus.PUBLISHING
     db.flush()
-    record_audit(db, user_id, AuditAction.PUBLISH_STARTED, "Post", post.id, metadata={"platforms": platforms})
+    record_audit(db, user_id, AuditAction.PUBLISH_STARTED, "Post", post.id, metadata={"platforms": platforms, **auto})
 
     for pp in targets:
         publish_post_platform(db, pp)
@@ -160,26 +194,26 @@ def publish_post(db: Session, post: Post, platforms: list[str] | None, user_id: 
     statuses = [pp.status for pp in post.platforms]
     if all(s == PlatformContentStatus.PUBLISHED for s in statuses):
         post.status = PostStatus.PUBLISHED
-        record_audit(db, user_id, AuditAction.PUBLISH_SUCCESS, "Post", post.id)
+        record_audit(db, user_id, AuditAction.PUBLISH_SUCCESS, "Post", post.id, metadata=auto)
         if user_id:
             notify(db, user_id, NotificationType.PUBLISHED, "Post published successfully", f"\"{post.idea}\" is now live.", "Post", post.id)
     elif any(s == PlatformContentStatus.PUBLISHED for s in statuses):
         post.status = PostStatus.PARTIALLY_PUBLISHED
-        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata={"partial": True})
+        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata={"partial": True, **auto})
         if user_id:
             failed = [pp.platform.value for pp in post.platforms if pp.status == PlatformContentStatus.FAILED]
             notify(
                 db,
                 user_id,
                 NotificationType.PUBLISH_FAILED,
-                "Post partially published",
+                "Publishing failed on some platforms",
                 f"\"{post.idea}\" was published, but failed on {', '.join(failed)}. Open the post to retry.",
                 "Post",
                 post.id,
             )
     else:
         post.status = PostStatus.FAILED
-        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id)
+        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata=auto)
         if user_id:
             notify(db, user_id, NotificationType.PUBLISH_FAILED, "Publishing unsuccessful", f"We couldn't publish \"{post.idea}\". Open the post to review the error and retry.", "Post", post.id)
 

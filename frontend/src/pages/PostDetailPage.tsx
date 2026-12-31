@@ -18,6 +18,8 @@ const CHAR_LIMITS: Record<Platform, number> = {
 
 const STATUS_VARIANT: Record<string, "default" | "info" | "success" | "danger" | "warning"> = {
   DRAFT: "default",
+  READY_TO_REVIEW: "warning",
+  READY_TO_PUBLISH: "info",
   SCHEDULED: "info",
   PUBLISHING: "warning",
   PUBLISHED: "success",

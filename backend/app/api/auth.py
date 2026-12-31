@@ -110,7 +110,7 @@ def refresh(payload: RefreshRequest, db: Session = Depends(get_db)):
         )
     stored.revoked = True
     user = db.get(User, decoded["sub"])
-    if not user or not user.is_active:
+    if not user or not user.is_active or user.deleted_at:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
     return _issue_tokens(db, user)
 

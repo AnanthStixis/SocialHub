@@ -12,6 +12,7 @@ import PublishingPage from "@/pages/PublishingPage";
 import ContentPage from "@/pages/ContentPage";
 import ComposePage from "@/pages/ComposePage";
 import AnalyticsPage from "@/pages/AnalyticsPage";
+import ActivityPage from "@/pages/ActivityPage";
 import SettingsOrganizationPage from "@/pages/SettingsOrganizationPage";
 import TeamPage from "@/pages/TeamPage";
 import EmailTemplatePage from "@/pages/EmailTemplatePage";
@@ -27,7 +28,7 @@ function ProtectedRoute({ children }: { children: ReactElement }) {
   return children;
 }
 
-// Publishers are sent to the dashboard if they open an admin-only page.
+// Publishers and Creators are sent to the dashboard if they open an admin-only page.
 function AdminRoute({ children }: { children: ReactElement }) {
   const user = useAuthStore((s) => s.user);
   if (!isAdmin(user)) return <Navigate to="/" replace />;
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="content/new" element={<Navigate to="/compose" replace />} />
         <Route path="content/:postId" element={<LegacyPostRedirect />} />
         <Route path="analytics" element={<AnalyticsPage />} />
+        <Route path="activity" element={<AdminRoute><ActivityPage /></AdminRoute>} />
         <Route path="team" element={<AdminRoute><TeamPage /></AdminRoute>} />
         <Route path="email-template" element={<AdminRoute><EmailTemplatePage /></AdminRoute>} />
         <Route path="settings" element={<Navigate to="/settings/organization" replace />} />

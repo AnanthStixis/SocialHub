@@ -4,6 +4,7 @@ import enum
 class RoleName(str, enum.Enum):
     ADMIN = "ADMIN"
     PUBLISHER = "PUBLISHER"
+    CREATOR = "CREATOR"
 
 
 class Platform(str, enum.Enum):
@@ -19,6 +20,9 @@ class Platform(str, enum.Enum):
 
 class PostStatus(str, enum.Enum):
     DRAFT = "DRAFT"
+    NEW = "NEW"  # just scheduled, not yet sent for review
+    READY_TO_REVIEW = "READY_TO_REVIEW"
+    READY_TO_PUBLISH = "READY_TO_PUBLISH"
     SCHEDULED = "SCHEDULED"
     PUBLISHING = "PUBLISHING"
     PUBLISHED = "PUBLISHED"

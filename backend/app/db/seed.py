@@ -21,6 +21,10 @@ def seed() -> None:
             db.add(Role(name=RoleName.PUBLISHER, description="Publisher"))
             db.flush()
 
+        if not db.scalar(select(Role).where(Role.name == RoleName.CREATOR)):
+            db.add(Role(name=RoleName.CREATOR, description="Creator"))
+            db.flush()
+
         admin_email = "admin@example.com"
         admin = db.scalar(select(User).where(User.email == admin_email))
         if not admin:
