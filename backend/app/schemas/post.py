@@ -37,6 +37,7 @@ class PostOut(BaseModel):
     story_board: str | None = None
     created_by: str
     created_by_name: str = ""
+    published_by_name: str = ""
     created_at: datetime
     updated_at: datetime
     platforms: list[PostPlatformOut]

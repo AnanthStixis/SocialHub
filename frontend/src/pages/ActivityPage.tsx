@@ -3,7 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { History, Search, X } from "lucide-react";
 import { api } from "@/lib/api";
-import { Page } from "@/lib/types";
+import { Page, type Platform } from "@/lib/types";
+import PlatformIcon from "@/components/PlatformIcon";
 import { RangePicker, useFilters } from "@/components/FilterPanel";
 import PageHeader from "@/components/PageHeader";
 import Pagination from "@/components/Pagination";
@@ -20,6 +21,7 @@ interface Activity {
   summary: string;
   target: string | null;
   post_id: string | null;
+  accounts?: { platform: Platform; name: string; ok: boolean }[];
 }
 
 const CATEGORIES: Record<string, { label: string; variant: "default" | "info" | "success" | "warning" }> = {
@@ -132,6 +134,21 @@ export default function ActivityPage() {
                   </td>
                   <td className="min-w-[13rem] px-3 py-3 text-gray-700">
                     {a.summary}
+                    {!!a.accounts?.length && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {a.accounts.map((x, i) => (
+                          <span
+                            key={i}
+                            title={x.ok ? "Published" : "Not published"}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium ${x.ok ? "border-gray-200 bg-white text-gray-700" : "border-red-200 bg-red-50 text-red-600"}`}
+                          >
+                            <PlatformIcon platform={x.platform} size={11} />
+                            {x.name}
+                            {!x.ok && " (failed)"}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div className="mt-1">
                       <Badge variant={CATEGORIES[a.category]?.variant ?? "default"}>{CATEGORIES[a.category]?.label ?? a.category}</Badge>
                     </div>

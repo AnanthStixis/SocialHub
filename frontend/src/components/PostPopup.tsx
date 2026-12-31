@@ -49,6 +49,7 @@ export default function PostPopup({ postId, onClose }: { postId: string; onClose
             <Detail label="Status" value={statusText(post.status).replace(/_/g, " ")} />
             <Detail label="Created by" value={post.created_by_name || "—"} />
             <Detail label="Created" value={when(post.created_at)} />
+            {post.published_by_name && <Detail label="Published by" value={post.published_by_name} />}
             {post.scheduled_at && <Detail label="Scheduled for" value={when(post.scheduled_at)} />}
           </dl>
 

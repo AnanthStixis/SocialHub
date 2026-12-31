@@ -5,13 +5,12 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.core.deps import get_current_user, require_roles
-from app.api.activity import describe_logs
-from app.core.access import visible_posts
+from app.core.access import can_access, visible_posts
 from app.services.schedules import awaiting_publish
 from app.models.post import Post, PostPlatform
 from app.models.social import SocialAccount
 from app.models.workflow import AuditLog, Notification, ScheduledPost
-from app.models.enums import PostStatus, PlatformContentStatus, SocialAccountStatus, AuditAction, RoleName
+from app.models.enums import PostStatus, PlatformContentStatus, SocialAccountStatus, RoleName
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -69,19 +68,26 @@ STATUS_CARDS = {
     "ready_publish": PostStatus.READY_TO_PUBLISH,
 }
 
-FEED_ACTIONS = [
-    AuditAction.POST_CREATED, AuditAction.POST_EDITED, AuditAction.SCHEDULED,
-    AuditAction.PUBLISH_SUCCESS, AuditAction.PUBLISH_FAILED,
-]
-
-
-@router.get("/live", dependencies=[Depends(require_roles(RoleName.ADMIN.value, RoleName.PUBLISHER.value))])
-def live_feed(db: Session = Depends(get_db)):
-    """What has just happened to posts. Plain edits are left out, so this is new
-    posts, schedules, status changes and publishing results."""
-    logs = db.scalars(select(AuditLog).where(AuditLog.action.in_(FEED_ACTIONS)).order_by(AuditLog.created_at.desc()).limit(100)).all()
-    news = [log for log in logs if log.action != AuditAction.POST_EDITED or (log.metadata_json or {}).get("status_to")]
-    return describe_logs(db, news[:15])
+@router.get("/whats-new", dependencies=[Depends(require_roles(RoleName.ADMIN.value, RoleName.PUBLISHER.value))])
+def whats_new(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """Posts that are New, Draft, Ready to Review or Ready to Publish, latest first."""
+    posts = db.scalars(
+        select(Post)
+        .where(Post.status.in_(list(STATUS_CARDS.values())), Post.deleted_at.is_(None))
+        .order_by(Post.updated_at.desc())
+        .limit(20)
+    ).all()
+    return [
+        {
+            "id": p.id,
+            "title": p.idea,
+            "status": p.status.value,
+            "updated_at": p.updated_at,
+            "by": p.created_by_name,
+            "can_open": can_access(current_user, p),  # Publishers only open some of these
+        }
+        for p in posts
+    ]
 
 
 @router.get("/changes")

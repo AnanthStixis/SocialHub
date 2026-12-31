@@ -11,7 +11,7 @@ from app.models.enums import AuditAction, PublishingJobStatus, RoleName
 from app.services.audit import record_audit
 from app.schemas.publishing import PublishingJobOut
 from app.schemas.pagination import Page
-from app.services.publishing import publish_post_platform
+from app.services.publishing import account_results, publish_post_platform
 from app.models.post import PostPlatform
 
 router = APIRouter(prefix="/api/publishing", tags=["publishing"])
@@ -91,6 +91,6 @@ def retry_publishing_job(job_id: str, db: Session = Depends(get_db), current_use
     ok = job.status == PublishingJobStatus.SUCCESS
     record_audit(
         db, current_user.id, AuditAction.PUBLISH_SUCCESS if ok else AuditAction.PUBLISH_FAILED, "Post", job.post_id,
-        metadata={"event": "retry", "platform": job.platform.value},
+        metadata={"event": "retry", "platform": job.platform.value, "accounts": account_results(db, [post_platform])},
     )
     return job

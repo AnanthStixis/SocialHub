@@ -139,6 +139,11 @@ export default function ContentPage() {
                 </td>
                 <td className="px-2.5 py-3">
                   <Badge variant={STATUS_VARIANT[post.status] ?? "default"}>{statusText(post.status)}</Badge>
+                  {post.published_by_name && (
+                    <div className="mt-1 text-xs text-gray-500">
+                      Published by <span className="font-medium text-gray-700">{post.published_by_name}</span>
+                    </div>
+                  )}
                   {post.scheduled_at && (
                     <div className="mt-1 text-xs text-gray-500">Due {new Date(post.scheduled_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</div>
                   )}

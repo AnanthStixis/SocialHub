@@ -46,6 +46,7 @@ export interface Post {
   cta: string | null;
   story_board: string | null;
   created_by: string;
+  published_by_name?: string;
   created_by_name: string;
   created_at: string;
   updated_at: string;

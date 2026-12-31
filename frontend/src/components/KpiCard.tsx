@@ -115,7 +115,7 @@ export default function KpiCard({
       role={onClick ? "link" : undefined}
       onClick={onClick}
       onKeyDown={(e) => e.key === "Enter" && onClick?.()}
-      className={`group relative ${onClick ? "cursor-pointer" : "cursor-default"} rounded-2xl border border-gray-200 bg-surface p-5 shadow-[var(--shadow-card)] outline-none transition-all duration-200 hover:-translate-y-px hover:shadow-md focus-visible:-translate-y-px focus-visible:shadow-md ${t.glow} ${t.ring}`}
+      className={`group relative ${hover ? "z-30" : ""} ${onClick ? "cursor-pointer" : "cursor-default"} rounded-2xl border border-gray-200 bg-surface p-5 shadow-[var(--shadow-card)] outline-none transition-all duration-200 hover:-translate-y-px hover:shadow-md focus-visible:-translate-y-px focus-visible:shadow-md ${t.glow} ${t.ring}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">

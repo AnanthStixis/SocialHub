@@ -24,6 +24,7 @@ class Post(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
     created_by: Mapped[str] = mapped_column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False, index=True)
 
     creator: Mapped["User"] = relationship()
+    published_by_name = ""  # not stored: filled from the publishing history when listed
     platforms: Mapped[list["PostPlatform"]] = relationship(back_populates="post", cascade="all, delete-orphan")
     versions: Mapped[list["PostVersion"]] = relationship(back_populates="post", cascade="all, delete-orphan")
     scheduled_posts: Mapped[list["ScheduledPost"]] = relationship(

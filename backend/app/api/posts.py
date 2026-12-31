@@ -9,7 +9,7 @@ from app.services.alerts import alert_staff, local_time
 from app.services.schedules import REMINDER_LEAD, awaiting_publish, cancel_schedules
 from app.models.post import Post, PostPlatform
 from app.models.ai import AIGeneration, AIGenerationVersion
-from app.models.workflow import ScheduledPost, PublishingJob
+from app.models.workflow import AuditLog, ScheduledPost, PublishingJob
 from app.models.social import SocialAccount
 from app.models.user import User
 from app.models.enums import Platform, PostStatus, PlatformContentStatus, SocialAccountStatus, RoleName, AuditAction
@@ -44,6 +44,22 @@ def _check_creator_status(user: User, new_status: str | None) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"success": False, "error": {"code": "STATUS_NOT_ALLOWED", "message": "You can only choose Draft, New, Ready to Review or Schedule"}},
         )
+
+
+def _add_publishers(db: Session, posts: list[Post]) -> None:
+    """Set `published_by_name` on published posts, from the publishing history."""
+    ids = [p.id for p in posts if p.status == PostStatus.PUBLISHED]
+    if not ids:
+        return
+    rows = db.execute(
+        select(AuditLog.entity_id, AuditLog.metadata_json, User.full_name)
+        .join(User, User.id == AuditLog.user_id)
+        .where(AuditLog.action == AuditAction.PUBLISH_SUCCESS, AuditLog.entity_id.in_(ids))
+        .order_by(AuditLog.created_at)
+    ).all()
+    names = {post_id: f"{name} (scheduled)" if (meta or {}).get("automatic") else name for post_id, meta, name in rows}
+    for post in posts:
+        post.published_by_name = names.get(post.id, "")
 
 
 def _tell_staff(db: Session, post: Post, actor: User, verb: str) -> None:
@@ -125,6 +141,7 @@ def list_posts(
         .limit(page_size)
     )
     items = db.scalars(query).unique().all()
+    _add_publishers(db, items)
     return Page(items=items, total=total or 0, page=page, page_size=page_size)
 
 
@@ -190,7 +207,9 @@ def create_post(payload: PostCreate, db: Session = Depends(get_db), current_user
 
 @router.get("/{post_id}", response_model=PostOut)
 def get_post(post_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    return _get_post_or_404(db, post_id, current_user)
+    post = _get_post_or_404(db, post_id, current_user)
+    _add_publishers(db, [post])
+    return post
 
 
 @router.put(

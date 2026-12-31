@@ -40,6 +40,7 @@ def _resolve_account_credentials(db: Session, post_platform: PostPlatform) -> tu
     account = db.scalar(query)
     if not account or not account.token:
         return None
+    post_platform.social_account_id = account.id  # record which account it went to
     return account.external_account_id, decrypt_secret(account.token.encrypted_access_token)
 
 
@@ -144,6 +145,16 @@ def publish_post_platform(db: Session, post_platform: PostPlatform) -> Publishin
     return job
 
 
+def account_results(db: Session, rows: list[PostPlatform]) -> list[dict]:
+    """Which Page or account each row went to and whether it got there, for the activity log."""
+    out = []
+    for pp in rows:
+        account = db.get(SocialAccount, pp.social_account_id) if pp.social_account_id else None
+        if account:
+            out.append({"platform": pp.platform.value, "name": account.account_name.strip(), "ok": pp.status == PlatformContentStatus.PUBLISHED})
+    return out
+
+
 def _retarget(db: Session, post: Post) -> None:
     """Move unpublished content off accounts that are no longer selected, so a post
     saved before the selection changed still goes to the chosen accounts."""
@@ -192,14 +203,15 @@ def publish_post(db: Session, post: Post, platforms: list[str] | None, user_id: 
         publish_post_platform(db, pp)
 
     statuses = [pp.status for pp in post.platforms]
+    result = {"accounts": account_results(db, targets), **auto}
     if all(s == PlatformContentStatus.PUBLISHED for s in statuses):
         post.status = PostStatus.PUBLISHED
-        record_audit(db, user_id, AuditAction.PUBLISH_SUCCESS, "Post", post.id, metadata=auto)
+        record_audit(db, user_id, AuditAction.PUBLISH_SUCCESS, "Post", post.id, metadata=result)
         if user_id:
             notify(db, user_id, NotificationType.PUBLISHED, "Post published successfully", f"\"{post.idea}\" is now live.", "Post", post.id)
     elif any(s == PlatformContentStatus.PUBLISHED for s in statuses):
         post.status = PostStatus.PARTIALLY_PUBLISHED
-        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata={"partial": True, **auto})
+        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata={"partial": True, **result})
         if user_id:
             failed = [pp.platform.value for pp in post.platforms if pp.status == PlatformContentStatus.FAILED]
             notify(
@@ -213,7 +225,7 @@ def publish_post(db: Session, post: Post, platforms: list[str] | None, user_id: 
             )
     else:
         post.status = PostStatus.FAILED
-        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata=auto)
+        record_audit(db, user_id, AuditAction.PUBLISH_FAILED, "Post", post.id, metadata=result)
         if user_id:
             notify(db, user_id, NotificationType.PUBLISH_FAILED, "Publishing unsuccessful", f"We couldn't publish \"{post.idea}\". Open the post to review the error and retry.", "Post", post.id)
 

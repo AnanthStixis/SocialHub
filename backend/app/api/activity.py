@@ -15,6 +15,7 @@ from app.models.social import SocialAccount
 from app.models.user import User
 from app.models.workflow import AuditLog
 from app.schemas.pagination import Page
+from app.services.publishing import account_results
 
 router = APIRouter(prefix="/api/activity", tags=["activity"], dependencies=[Depends(require_roles(RoleName.ADMIN.value))])
 
@@ -36,6 +37,7 @@ class ActivityOut(BaseModel):
     summary: str
     target: str | None
     post_id: str | None
+    accounts: list[dict] = []  # for publishing results: {platform, name, ok}
 
 
 def _title(value: str) -> str:
@@ -95,6 +97,19 @@ def describe(action: AuditAction, meta: dict) -> str:
     return text
 
 
+def _published_to(db: Session, log: AuditLog, meta: dict, post: Post | None) -> list[dict]:
+    """The accounts behind a publishing result. Older entries didn't record them, so
+    they are read from the post as it stands."""
+    if log.action not in (A.PUBLISH_SUCCESS, A.PUBLISH_FAILED) or meta.get("event") == "not_approved":
+        return []
+    if "accounts" in meta:
+        return meta["accounts"]
+    rows = post.platforms if post else []
+    if meta.get("event") == "retry":
+        rows = [pp for pp in rows if pp.platform.value == meta.get("platform")]
+    return account_results(db, rows)
+
+
 def _post_entities(condition):
     """Entity ids in the log that belong to posts matching `condition`."""
     post_ids = select(Post.id).where(condition)
@@ -135,10 +150,6 @@ def list_activity(
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     logs = db.scalars(query.order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size)).all()
 
-    return Page(items=describe_logs(db, logs), total=total or 0, page=page, page_size=page_size)
-
-
-def describe_logs(db: Session, logs) -> list[ActivityOut]:
     ids = {log.entity_id for log in logs if log.entity_id}
     users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(ids | {log.user_id for log in logs if log.user_id})))}
     posts = {p.id: p for p in db.scalars(select(Post).where(Post.id.in_(ids)))}
@@ -172,5 +183,6 @@ def describe_logs(db: Session, logs) -> list[ActivityOut]:
             summary=summary,
             target=target,
             post_id=link,
+            accounts=_published_to(db, log, meta, post),
         ))
-    return items
+    return Page(items=items, total=total or 0, page=page, page_size=page_size)

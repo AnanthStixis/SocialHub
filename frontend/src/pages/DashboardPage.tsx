@@ -4,11 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowRight, Bell, Calendar, CheckCircle2, Clock, Eye, FilePen, Globe, Heart, MessageCircle, PenSquare, Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { canPublish, isAdmin, useAuthStore } from "@/store/auth";
-import LiveActivity from "@/components/LiveActivity";
-import { CalendarEntry, Platform, SocialAccount } from "@/lib/types";
+import { CalendarEntry, Platform } from "@/lib/types";
 import { PLATFORM_META } from "@/lib/platforms";
 import PlatformIcon from "@/components/PlatformIcon";
 import KpiCard from "@/components/KpiCard";
+import WhatsNew from "@/components/WhatsNew";
 import { Button, Card } from "@/components/ui";
 
 type CardKey = "scheduled" | "published" | "failed" | "connected" | "new" | "drafts" | "ready_review" | "ready_publish";
@@ -68,6 +68,7 @@ export default function DashboardPage() {
   const user = useAuthStore((s) => s.user);
   const firstName = user?.full_name?.split(" ")[0] ?? "";
   const admin = isAdmin(user); // only Admins can open account settings
+  const staff = canPublish(user);
 
   const { data, isLoading } = useQuery({
     queryKey: ["dashboard"],
@@ -88,11 +89,6 @@ export default function DashboardPage() {
     queryKey: ["notifications", "dashboard-alerts"],
     queryFn: async () => (await api.get<Alert[]>("/notifications")).data.filter((n) => !n.is_read).slice(0, 5),
     refetchInterval: 30000,
-  });
-
-  const { data: accounts } = useQuery({
-    queryKey: ["social-accounts"],
-    queryFn: async () => (await api.get<SocialAccount[]>("/social-accounts")).data,
   });
 
   const { data: engagement } = useQuery({
@@ -116,7 +112,6 @@ export default function DashboardPage() {
     { key: "ready_review", label: "Ready to Review", hint: "Waiting for review", value: data?.ready_review, icon: Eye, tone: "violet" as const, status: "READY_TO_REVIEW" },
     { key: "ready_publish", label: "Ready to Publish", hint: "Approved", value: data?.ready_publish, icon: Send, tone: "teal" as const, status: "READY_TO_PUBLISH" },
   ] as const;
-  const staff = canPublish(user);
 
   const items = engagement ?? [];
   const likes = items.reduce((a, i) => a + i.likes, 0);
@@ -126,13 +121,6 @@ export default function DashboardPage() {
     return { platform: p, posts: rows.length, total: rows.reduce((a, i) => a + i.likes + i.comments, 0) };
   });
   const maxTotal = Math.max(1, ...perPlatform.map((p) => p.total));
-
-  const grouped = Object.entries(
-    (accounts ?? []).reduce<Record<string, SocialAccount[]>>((g, a) => {
-      (g[a.platform] ??= []).push(a);
-      return g;
-    }, {}),
-  );
 
   return (
     <div className="space-y-8">
@@ -190,8 +178,6 @@ export default function DashboardPage() {
         ))}
       </div>
 
-      {staff && <LiveActivity />}
-
       {alerts.length > 0 && (
         <Card>
           <SectionTitle title="Alerts" action={{ to: "/notifications", label: "All notifications" }} />
@@ -212,7 +198,7 @@ export default function DashboardPage() {
       )}
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <Card className="xl:col-span-2">
+        <Card className={staff ? "xl:col-span-2" : "xl:col-span-3"}>
           <SectionTitle title="Upcoming posts" action={{ to: "/calendar", label: "Open calendar" }} />
           {upcoming && upcoming.length > 0 ? (
             <ul className="divide-y divide-gray-100">
@@ -259,39 +245,7 @@ export default function DashboardPage() {
           )}
         </Card>
 
-        <Card>
-          <SectionTitle title="Connected accounts" action={admin ? { to: "/settings/social-accounts", label: "Manage" } : undefined} />
-          {grouped.length > 0 ? (
-            <ul className="space-y-3">
-              {grouped.map(([platform, group]) => {
-                const ok = group.every((a) => a.status === "CONNECTED");
-                const err = group.some((a) => a.status === "ERROR");
-                return (
-                  <li key={platform} className="flex items-center gap-3 rounded-xl border border-gray-200 p-3 transition-all duration-150 hover:-translate-y-px hover:border-gray-300">
-                    <PlatformIcon platform={platform as Platform} size={24} />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-gray-900">{platform.charAt(0) + platform.slice(1).toLowerCase()}</p>
-                      <p className="truncate text-xs text-gray-500">{group.map((a) => a.account_name).join(", ")}</p>
-                    </div>
-                    <span className={`flex items-center gap-1.5 text-xs font-medium ${ok ? "text-success" : err ? "text-danger" : "text-gray-500"}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-success" : err ? "bg-danger" : "bg-gray-400"}`} />
-                      {ok ? "Connected" : err ? "Error" : "Mixed"}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <div className="py-6 text-center">
-              <p className="text-sm text-gray-500">No accounts connected yet.</p>
-              {admin && (
-                <Link to="/settings/social-accounts" className="mt-2 inline-block text-sm font-medium text-primary hover:underline">
-                  Connect an account
-                </Link>
-              )}
-            </div>
-          )}
-        </Card>
+        {staff && <WhatsNew />}
       </div>
 
       <Card>
