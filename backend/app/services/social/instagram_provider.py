@@ -5,6 +5,8 @@ from app.services.social.base import SocialMediaProvider, PublishResult, Account
 
 GRAPH_API_VERSION = "v19.0"
 GRAPH_BASE = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+PROCESSING_TIMEOUT_SECONDS = 300
+PROCESSING_POLL_SECONDS = 5
 
 
 class InstagramProvider(SocialMediaProvider):
@@ -86,6 +88,29 @@ class InstagramProvider(SocialMediaProvider):
         data = resp.json()
         return AccountInfo(external_account_id=data["id"], account_name=data.get("name", ""))
 
+    def _wait_until_processed(self, creation_id: str, access_token: str) -> str | None:
+        """Instagram processes media asynchronously, and a video can take
+        minutes. Returns None once the container is ready to publish, or the
+        reason it can't be published."""
+        deadline = time.monotonic() + PROCESSING_TIMEOUT_SECONDS
+        while True:
+            resp = httpx.get(
+                f"{GRAPH_BASE}/{creation_id}",
+                params={"fields": "status_code,status", "access_token": access_token},
+                timeout=30.0,
+            )
+            data = resp.json()
+            if "error" in data:
+                return data["error"].get("message", resp.text)
+            status_code = data.get("status_code")
+            if status_code == "FINISHED":
+                return None
+            if status_code in ("ERROR", "EXPIRED"):
+                return f"Instagram could not process the media: {data.get('status') or status_code}"
+            if time.monotonic() >= deadline:
+                return "Instagram was still processing the media after 5 minutes. Try publishing again."
+            time.sleep(PROCESSING_POLL_SECONDS)
+
     def _publish_media(self, *, access_token: str, external_account_id: str, media_params: dict, caption: str) -> PublishResult:
         create_resp = httpx.post(
             f"{GRAPH_BASE}/{external_account_id}/media",
@@ -101,16 +126,9 @@ class InstagramProvider(SocialMediaProvider):
 
         creation_id = create_resp.json()["id"]
 
-        # Instagram processes media asynchronously; poll briefly before publishing.
-        for _ in range(5):
-            status_resp = httpx.get(
-                f"{GRAPH_BASE}/{creation_id}",
-                params={"fields": "status_code", "access_token": access_token},
-                timeout=30.0,
-            )
-            if status_resp.json().get("status_code") == "FINISHED":
-                break
-            time.sleep(2)
+        error_message = self._wait_until_processed(creation_id, access_token)
+        if error_message:
+            return PublishResult(success=False, error_message=error_message)
 
         publish_resp = httpx.post(
             f"{GRAPH_BASE}/{external_account_id}/media_publish",
